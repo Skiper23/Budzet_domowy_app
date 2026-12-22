@@ -1,0 +1,1624 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Budżet Domowy — Lokalnie</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/styles.css" />
+  <script>
+    (function() {
+      try {
+        if (localStorage.getItem('budzet_theme') === 'dark') {
+          document.documentElement.classList.add('dark');
+        }
+      } catch(e) {}
+    })();
+  </script>
+</head>
+<body>
+  <div class="app-container">
+
+    <!-- HEADER -->
+    <header class="card top-header">
+      <div class="header-row">
+        <div class="brand">
+          <div class="brand-icon" aria-hidden="true">
+            <svg width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z"/>
+            </svg>
+          </div>
+          <div>
+            <div class="brand-title-line">
+              <h1>Budżet Domowy</h1>
+              <span class="local-badge" title="Baza SQLite w folderze data\ — brak chmury i zewnętrznych serwerów">
+                <svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/>
+                </svg>
+                100% Lokalnie
+              </span>
+            </div>
+            <p class="brand-sub" id="backupStatusText">Baza SQLite na dysku · Auto-backup .xlsx</p>
+          </div>
+        </div>
+
+        <div class="header-actions">
+          <button type="button" id="openImportHubBtn" class="btn btn-primary">Import</button>
+          <button type="button" id="backupXlsxBtn" class="btn" title="Zapisuje 1 kopię dzienną (maks. 10 ostatnich) i nadpisuje Budzet_auto_latest.xlsx">Backup .xlsx</button>
+          <button type="button" id="openSettingsBtn" class="btn" title="Ustawienia, reguły, stałe, telefon QR i kalkulator">Ustawienia</button>
+          <button type="button" id="themeToggleBtn" class="btn" title="Przełącz motyw jasny / ciemny"><span id="themeIcon">Ciemny</span></button>
+        </div>
+      </div>
+
+      <nav class="tabs-bar" role="tablist">
+        <button type="button" class="tab-btn active" data-tab="wydatki">
+          <span>Wydatki</span>
+          <span class="tab-badge" id="badgeExpenses">0</span>
+        </button>
+        <button type="button" class="tab-btn" data-tab="budzet">
+          <span>Budżet &amp; FWN</span>
+        </button>
+        <button type="button" class="tab-btn" data-tab="inwestycje">
+          <span>Inwestycje</span>
+        </button>
+        <button type="button" class="tab-btn" data-tab="przychody">
+          <span>Przychody</span>
+          <span class="tab-badge" id="badgeIncomes">0</span>
+        </button>
+        <button type="button" class="tab-btn" data-tab="konto">
+          <span>Stan Konta</span>
+        </button>
+      </nav>
+    </header>
+
+    <!-- STICKY GLOBAL COMPACT MONTH-PICKER BAR -->
+    <div id="globalPeriodBar" class="period-sticky-bar">
+      <div class="period-nav">
+        <button type="button" id="periodPrevBtn" class="period-step-btn" title="Poprzedni miesiąc" aria-label="Poprzedni miesiąc">◀</button>
+        <div class="month-popover-wrap">
+          <button type="button" id="periodTriggerBtn" class="period-trigger" aria-expanded="false" aria-haspopup="dialog" title="Wybierz rok i miesiąc">
+            <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
+              <line x1="16" y1="2" x2="16" y2="6"></line>
+              <line x1="8" y1="2" x2="8" y2="6"></line>
+              <line x1="3" y1="10" x2="21" y2="10"></line>
+            </svg>
+            <span class="active-period-title" id="activePeriodTitle">Czerwiec 2026</span>
+            <span class="period-trigger-caret">▾</span>
+          </button>
+          <div id="monthPopover" class="month-popover hidden" role="dialog" aria-label="Wybór roku i miesiąca">
+            <div class="mp-year-row">
+              <button type="button" id="mpPrevYearBtn" class="period-step-btn" title="Poprzedni rok" aria-label="Poprzedni rok">◀</button>
+              <span id="mpYearLabel" class="mp-year-label">2026</span>
+              <button type="button" id="mpNextYearBtn" class="period-step-btn" title="Następny rok" aria-label="Następny rok">▶</button>
+            </div>
+            <div id="mpYearPills" class="mp-year-pills"></div>
+            <div id="mpMonthGrid" class="mp-grid"></div>
+            <div class="mp-foot">
+              <button type="button" id="mpTodayBtn" class="btn btn-sm">Ten miesiąc</button>
+              <button type="button" id="mpLatestBtn" class="btn btn-sm">Ostatni z danymi</button>
+            </div>
+          </div>
+        </div>
+        <button type="button" id="periodNextBtn" class="period-step-btn" title="Następny miesiąc" aria-label="Następny miesiąc">▶</button>
+        <button type="button" id="periodTodayBtn" class="btn btn-sm" title="Przejdź do bieżącego miesiąca">Dziś</button>
+      </div>
+      <span class="freshness-inline" id="freshnessInline">Ostatni wpis: —</span>
+    </div>
+
+    <!-- DEMO BANNER -->
+    <div id="demoBanner" class="demo-banner hidden">
+      <span><strong>Tryb przykładowy:</strong> Załadowano dane demonstracyjne (Maj / Czerwiec 2026), abyś mógł od razu przetestować wszystkie funkcje.</span>
+      <button type="button" id="clearDemoBtn" class="btn btn-sm">Wyczyść dane i zacznij od zera</button>
+    </div>
+
+    <!-- TAB 1: WYDATKI -->
+    <section id="tab-wydatki" class="tab-panel space-y">
+      <div class="card card-pad space-y">
+        <div class="row-flex">
+          <div>
+            <h2 class="section-title">Szybkie dodawanie wydatku</h2>
+            <p class="section-sub">Podpowiedzi kategorii i FWN działają na żywo. Zapisujesz klawiszem <strong>Enter</strong>.</p>
+          </div>
+          <div class="spacer"></div>
+          <button type="button" id="openNewSplitBtn" class="btn btn-sm">✂ Rozbij paragon (Split)</button>
+          <button type="button" id="applyFixedBtn" class="btn btn-sm">+ Stałe miesięczne (1 klik)</button>
+        </div>
+
+        <form id="quickAddForm" class="grid grid-quick-add">
+          <div>
+            <label class="field-label" for="qaAmount">Kwota (np. 3x4,8)</label>
+            <div class="amount-input-group">
+              <input id="qaAmount" type="text" inputmode="text" placeholder="np. 42,50 lub 3x4,8" required />
+              <button type="button" id="qaCalcBtn" class="btn btn-icon" title="Otwórz kalkulator i wstaw wynik">🧮</button>
+            </div>
+            <div id="qaExprPreview" class="expr-preview"></div>
+          </div>
+          <div>
+            <label class="field-label" for="qaDate">Data</label>
+            <div class="date-pl-wrap">
+              <input id="qaDate" type="text" class="date-pl-input" inputmode="numeric" maxlength="10" placeholder="dd/mm/rrrr" required />
+              <button type="button" class="date-pl-cal-btn" title="Wybierz z kalendarza" aria-label="Wybierz datę z kalendarza">
+                <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+              </button>
+              <input type="date" class="date-pl-native" tabindex="-1" aria-hidden="true" />
+            </div>
+          </div>
+          <div>
+            <label class="field-label" for="qaDesc">
+              <span>Uzasadnienie</span>
+              <span id="qaAutoHint" class="hint-badge hidden"></span>
+            </label>
+            <input id="qaDesc" type="text" placeholder="np. Bilet komunikacyjny, Biedronka..." required />
+          </div>
+          <div>
+            <label class="field-label" for="qaCategory">Kategoria</label>
+            <select id="qaCategory"></select>
+          </div>
+          <div>
+            <label class="field-label">&nbsp;</label>
+            <label class="checkbox-pill">
+              <input id="qaFwn" type="checkbox" />
+              <span>FWN</span>
+            </label>
+          </div>
+          <div>
+            <label class="field-label">&nbsp;</label>
+            <button type="submit" class="btn btn-primary" style="min-height:40px;padding:0 18px;">Dodaj</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- PROMINENT MONTHLY TOTAL -->
+      <div id="expTotalHero" class="card exp-total-hero">
+        <div class="exp-total-top">
+          <div class="exp-total-main">
+            <div class="exp-total-label">
+              <span>Suma wydatków w całym miesiącu</span>
+              <span class="tag tag-muted" id="expGrandMonthTag">—</span>
+            </div>
+            <div class="exp-total-val" id="expKpiGrandTotal">0,00 zł</div>
+          </div>
+          <div class="exp-total-meta" id="expGrandBreakdown">
+            <div class="exp-meta-item">
+              <span class="exp-meta-lbl">Bieżące</span>
+              <span class="exp-meta-val" id="expGrandRegular">0,00 zł</span>
+            </div>
+            <div class="exp-meta-item">
+              <span class="exp-meta-lbl">Z FWN</span>
+              <span class="exp-meta-val text-warning" id="expGrandFwn">0,00 zł</span>
+            </div>
+            <div class="exp-meta-item">
+              <span class="exp-meta-lbl">Wpisów</span>
+              <span class="exp-meta-val" id="expGrandCount">0</span>
+            </div>
+          </div>
+        </div>
+        <div class="exp-total-bar" id="expGrandBar" title="Udział wydatków bieżących i FWN w sumie miesiąca"></div>
+      </div>
+
+      <!-- KPI -->
+      <div class="grid grid-kpi">
+        <div class="card kpi">
+          <div class="kpi-label">Wydatki bieżące (+ plan inw.)</div>
+          <div class="kpi-val" id="expKpiRegular">0,00 zł</div>
+          <div class="kpi-sub" id="expKpiRegularSub">z planu 2 850,00 zł</div>
+        </div>
+        <div class="card kpi">
+          <div class="kpi-label">Wydatki z FWN</div>
+          <div class="kpi-val" id="expKpiFwn">0,00 zł</div>
+          <div class="kpi-sub">osobno (nie psują planu)</div>
+        </div>
+        <div class="card kpi">
+          <div class="kpi-label">Pozostało w planie</div>
+          <div class="kpi-val" id="expKpiLeft">0,00 zł</div>
+          <div class="kpi-sub" id="expKpiLeftSub">do końca miesiąca</div>
+        </div>
+        <div class="card kpi">
+          <div class="kpi-label">Liczba wpisów</div>
+          <div class="kpi-val" id="expKpiCount">0</div>
+          <div class="kpi-sub" id="expKpiCountSub">razem 0,00 zł</div>
+        </div>
+      </div>
+
+      <!-- List / Grouped View -->
+      <div class="card">
+        <div class="card-header">
+          <div class="row-flex" style="flex:1;min-width:220px;">
+            <input id="expSearch" type="text" placeholder="Szukaj w uzasadnieniach lub kategoriach..." style="max-width:260px;" />
+            <select id="expCatFilter" style="max-width:210px;"></select>
+          </div>
+          <div class="row-flex">
+            <button type="button" id="toggleDateRangeBtn" class="btn btn-sm">Zakres dat</button>
+            <div class="segmented" id="expFwnSeg">
+              <button type="button" data-val="all" class="active">Wszystkie</button>
+              <button type="button" data-val="regular">Bieżące</button>
+              <button type="button" data-val="fwn">Tylko FWN</button>
+            </div>
+            <div class="segmented" id="expViewSeg">
+              <button type="button" data-val="list" class="active">Lista</button>
+              <button type="button" data-val="grouped">Grupuj</button>
+            </div>
+            <label class="checkbox-pill" style="min-height:30px;padding:3px 9px;font-size:12px;" title="Automatycznie sumuje wpisy o tej samej nazwie w tym samym miesiącu">
+              <input id="expMergeDupesCheck" type="checkbox" checked />
+              <span>Sumuj takie same</span>
+            </label>
+          </div>
+        </div>
+
+        <div id="expPeriodBar" class="period-bar hidden">
+          <div class="date-range-group">
+            <strong style="font-size:12px;">Zakres dat:</strong>
+            <label class="muted" for="expDateFrom" style="font-size:12px;">Od</label>
+            <div class="date-pl-wrap">
+              <input id="expDateFrom" type="text" class="date-pl-input" inputmode="numeric" maxlength="10" placeholder="dd/mm/rrrr" />
+              <button type="button" class="date-pl-cal-btn" title="Wybierz datę od" aria-label="Wybierz datę od">
+                <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+              </button>
+              <input type="date" class="date-pl-native" tabindex="-1" aria-hidden="true" />
+            </div>
+            <label class="muted" for="expDateTo" style="font-size:12px;">Do</label>
+            <div class="date-pl-wrap">
+              <input id="expDateTo" type="text" class="date-pl-input" inputmode="numeric" maxlength="10" placeholder="dd/mm/rrrr" />
+              <button type="button" class="date-pl-cal-btn" title="Wybierz datę do" aria-label="Wybierz datę do">
+                <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+              </button>
+              <input type="date" class="date-pl-native" tabindex="-1" aria-hidden="true" />
+            </div>
+            <button type="button" id="expClearRangeBtn" class="btn btn-sm hidden">Wróć do miesiąca</button>
+          </div>
+          <div id="expPeriodSummary" class="muted" style="font-size:12.5px;font-variant-numeric:tabular-nums;">—</div>
+        </div>
+
+        <div id="expListContainer" class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Data</th>
+                <th>Uzasadnienie</th>
+                <th>Kategoria</th>
+                <th class="center">Typ</th>
+                <th class="num">Kwota</th>
+                <th class="num">Akcje</th>
+              </tr>
+            </thead>
+            <tbody id="expTableBody"></tbody>
+          </table>
+        </div>
+
+        <div id="expGroupedContainer" class="card-pad hidden"></div>
+        <div id="expEmpty" class="empty-state hidden">Brak wydatków w tym widoku. Dodaj pozycję powyżej lub zaimportuj plik CSV z banku.</div>
+      </div>
+    </section>
+
+    <!-- TAB 2: BUDŻET & FWN (Classic Financial Ledger Layout) -->
+    <section id="tab-budzet" class="tab-panel hidden space-y">
+      <!-- 1. Unified KPI Strip -->
+      <div class="kpi-strip">
+        <div class="kpi-cell">
+          <div class="kpi-label">Plan miesięczny</div>
+          <div class="kpi-val" id="bKpiPlan">0,00 zł</div>
+          <div class="kpi-sub">kategorie + odpis FWN</div>
+        </div>
+        <div class="kpi-cell">
+          <div class="kpi-label">Suma wydatków</div>
+          <div class="kpi-val" id="bKpiSpent">0,00 zł</div>
+          <div class="kpi-sub">bieżące + odpis FWN</div>
+        </div>
+        <div class="kpi-cell">
+          <div class="kpi-label">Przychód</div>
+          <div class="kpi-val text-success" id="bKpiIncome">0,00 zł</div>
+          <div class="kpi-sub">w wybranym miesiącu</div>
+        </div>
+        <div class="kpi-cell">
+          <div class="kpi-label">Nadwyżka (Różnica)</div>
+          <div class="kpi-val" id="bKpiDiff">0,00 zł</div>
+          <div class="kpi-sub" id="bKpiDiffSub">FWN / Inwestycje</div>
+        </div>
+      </div>
+
+      <!-- 2. Plan vs Execution -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="section-title">Plan vs Wykonanie</h2>
+            <p class="section-sub">Porównanie wydatków bieżących z przyjętymi normami miesięcznymi</p>
+          </div>
+          <div class="row-flex">
+            <span class="tag tag-muted" id="budgetMonthBadge">—</span>
+            <button type="button" id="openNormyModalBtn" class="btn btn-sm btn-primary">Dostosuj normy budżetu</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Kategoria</th>
+                <th class="num">Plan / mies.</th>
+                <th class="num">Wykonanie / Odpis</th>
+                <th class="num">Pozostało</th>
+                <th style="min-width:190px;">Wykorzystanie</th>
+              </tr>
+            </thead>
+            <tbody id="budgetTableBody"></tbody>
+            <tfoot id="budgetTableFoot"></tfoot>
+          </table>
+        </div>
+      </div>
+
+      <!-- 3. Interactive Income Flow Strip -->
+      <div class="card card-pad space-y">
+        <div class="row-flex" style="justify-content:space-between;">
+          <div>
+            <h2 class="section-title">Przepływ przychodu w miesiącu</h2>
+            <p class="section-sub"><strong>Stopa oszczędności</strong> = jaka część Twojego przychodu zostaje na przyszłość (inwestycje + odpis FWN)</p>
+          </div>
+          <div class="row-flex">
+            <span class="tag tag-muted" id="bInvestRateBadge" style="font-size:12px;padding:3px 9px;" title="Tylko inwestycje podzielone przez przychód">Inwestowanie: 0,0%</span>
+            <span class="tag tag-ok" id="bSavingsRateBadge" style="font-size:12.5px;padding:4px 10px;" title="Inwestycje + FWN podzielone przez przychód">Łącznie z FWN: 0,0%</span>
+          </div>
+        </div>
+        <div class="flow-bar" id="bFlowBar"></div>
+        <div class="legend" id="bFlowLegend"></div>
+      </div>
+
+      <!-- 4. Bilans miesiąca i podział nadwyżki (Interactive Ledger) -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="section-title">Bilans miesiąca i podział nadwyżki</h2>
+            <p class="section-sub">Kwoty w ramkach możesz kliknąć i edytować bezpośrednio</p>
+          </div>
+          <div class="row-flex">
+            <label for="msStartBal" class="muted" style="font-size:12.5px;">Saldo startowe:</label>
+            <input id="msStartBal" type="text" inputmode="text" class="ledger-input" />
+          </div>
+        </div>
+        <table class="ledger-table">
+          <tbody>
+            <tr>
+              <td class="ledger-sign">+</td>
+              <td>
+                <span class="ledger-label">
+                  <svg class="row-icon" fill="none" stroke="var(--success)" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8V7m0 9v1m9-5a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                  <span>Przychód w miesiącu</span>
+                </span>
+              </td>
+              <td class="num font-bold text-success" id="bIncome">0,00 zł</td>
+            </tr>
+            <tr>
+              <td class="ledger-sign">−</td>
+              <td>
+                <span class="ledger-label">
+                  <svg class="row-icon" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 3h2l.4 2M7 13h10l4-8H5.4M7 13L5.4 5M7 13l-2.3 2.3a1 1 0 00.7 1.7H17m0 0a2 2 0 100 4 2 2 0 000-4zm-8 2a2 2 0 11-4 0 2 2 0 014 0z"/></svg>
+                  <span>Wydatki bieżące (DOM – INNE)</span>
+                </span>
+              </td>
+              <td class="num" id="bRegNoInv">0,00 zł</td>
+            </tr>
+            <tr>
+              <td class="ledger-sign">−</td>
+              <td>
+                <span class="ledger-label">
+                  <svg class="row-icon" fill="none" stroke="var(--primary)" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6"/></svg>
+                  <span>Stała wpłata na Inwestycje</span>
+                </span>
+              </td>
+              <td class="num" id="bInvFixed">0,00 zł</td>
+            </tr>
+            <tr>
+              <td class="ledger-sign">−</td>
+              <td>
+                <span class="ledger-label">
+                  <svg class="row-icon" fill="none" stroke="var(--warning)" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                  <span>Planowany odpis miesięczny na FWN</span>
+                </span>
+              </td>
+              <td class="num"><input id="msFwnPlan" type="text" inputmode="text" class="ledger-input" title="Edytuj miesięczny plan odpisu na FWN" /></td>
+            </tr>
+            <tr class="ledger-total">
+              <td class="ledger-sign">=</td>
+              <td>Nadwyżka miesiąca (do podziału)</td>
+              <td class="num" id="bDiff">0,00 zł</td>
+            </tr>
+            <tr>
+              <td class="ledger-sign">→</td>
+              <td>
+                <div class="row-flex" style="gap:10px;">
+                  <span>Podział nadwyżki:</span>
+                  <div class="preset-chips" id="splitPresets">
+                    <button type="button" class="preset-chip" data-fwn="50">50 / 50</button>
+                    <button type="button" class="preset-chip" data-fwn="30">30 FWN / 70 Inw.</button>
+                    <button type="button" class="preset-chip" data-fwn="70">70 FWN / 30 Inw.</button>
+                    <button type="button" class="preset-chip" data-fwn="0">100% Inwestycje</button>
+                  </div>
+                  <span class="row-flex" style="gap:4px;">
+                    <span class="muted" style="font-size:12px;">FWN:</span>
+                    <input id="bSplitPctInput" type="text" inputmode="numeric" class="ledger-pct-input" value="50" aria-label="Procent nadwyżki na FWN" />
+                    <span class="muted" style="font-size:12px;">%</span>
+                  </span>
+                </div>
+              </td>
+              <td class="num" style="line-height:1.6;">
+                <div>FWN: <strong id="bSurplusFwn">0,00 zł</strong></div>
+                <div>Inw. (<span id="bSplitInvPct">50</span>%): <strong id="bSurplusInv">0,00 zł</strong></div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- 5. Rachunek FWN (Statement Table) -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="section-title">Rachunek FWN (Fundusz Wydatków Nieregularnych)</h2>
+            <p class="section-sub">Saldo początkowe, wydatki nieregularne i stan na kolejny miesiąc</p>
+          </div>
+          <span class="tag tag-fwn" id="fwnCountTag">0 wydatków</span>
+        </div>
+        <table class="ledger-table">
+          <tbody>
+            <tr>
+              <td class="ledger-sign"></td>
+              <td>Saldo FWN na początek miesiąca</td>
+              <td class="num"><input id="msPrevFwn" type="text" inputmode="text" class="ledger-input" title="Edytuj saldo FWN z poprzedniego miesiąca" /></td>
+            </tr>
+            <tr>
+              <td class="ledger-sign">−</td>
+              <td>Wydatki z FWN w tym miesiącu</td>
+              <td class="num" id="bFwnActual">0,00 zł</td>
+            </tr>
+          </tbody>
+        </table>
+        <div id="fwnSubList" class="ledger-fwn-list"></div>
+        <table class="ledger-table">
+          <tbody>
+            <tr class="ledger-subtotal">
+              <td class="ledger-sign">=</td>
+              <td>Saldo FWN po wydatkach</td>
+              <td class="num" id="bFwnSaldo">0,00 zł</td>
+            </tr>
+            <tr>
+              <td class="ledger-sign">+</td>
+              <td>Planowany odpis miesięczny FWN</td>
+              <td class="num" id="bFwnPlanAdd">0,00 zł</td>
+            </tr>
+            <tr>
+              <td class="ledger-sign">+</td>
+              <td>Nadwyżka przelana na FWN</td>
+              <td class="num" id="bFwnSurplusAdd">0,00 zł</td>
+            </tr>
+            <tr class="ledger-total">
+              <td class="ledger-sign">=</td>
+              <td>Saldo FWN na następny miesiąc</td>
+              <td class="num text-primary" id="bFwnNext">0,00 zł</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- 5. Przelewy na koniec miesiąca (Clean Action Table) -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="section-title">Przelewy na koniec miesiąca</h2>
+            <p class="section-sub">Podsumowanie kwot do przelania na lokatę FWN i konto inwestycyjne</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Cel przelewu</th>
+                <th>Składniki kwoty</th>
+                <th class="num">Kwota</th>
+                <th class="center">Status</th>
+                <th class="num">Akcja</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr id="txFwnRow">
+                <td><strong>Konto / lokata FWN</strong></td>
+                <td class="muted" id="txFwnHint">—</td>
+                <td class="num font-bold" id="txFwnAmount">0,00 zł</td>
+                <td class="center">
+                  <label class="row-flex" style="justify-content:center;font-size:12.5px;cursor:pointer;">
+                    <input id="txFwnCheck" type="checkbox" style="width:auto;min-height:0;accent-color:var(--success);" />
+                    <span>Wykonano</span>
+                  </label>
+                </td>
+                <td class="num"><button type="button" id="txFwnBookBtn" class="btn btn-sm">Zaksięguj na konto FWN</button></td>
+              </tr>
+              <tr id="txInvRow">
+                <td><strong>Portfel inwestycyjny</strong></td>
+                <td class="muted" id="txInvHint">—</td>
+                <td class="num font-bold" id="txInvAmount">0,00 zł</td>
+                <td class="center">
+                  <label class="row-flex" style="justify-content:center;font-size:12.5px;cursor:pointer;">
+                    <input id="txInvCheck" type="checkbox" style="width:auto;min-height:0;accent-color:var(--success);" />
+                    <span>Wykonano</span>
+                  </label>
+                </td>
+                <td class="num"><button type="button" id="goToInvestWithAmountBtn" class="btn btn-sm btn-primary">Rozdziel w Inwestycjach →</button></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 6. Multi-period Comparison (Months / Quarters / Years) -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="section-title">Zestawienie okresów</h3>
+            <p class="section-sub">Porównanie poprzednich miesięcy, kwartałów lub lat (kliknij miesiąc, aby do niego przejść)</p>
+          </div>
+          <div class="segmented" id="periodGranSeg">
+            <button type="button" data-val="months" class="active">Ostatnie 6 mies.</button>
+            <button type="button" data-val="quarters">Kwartały</button>
+            <button type="button" data-val="years">Lata</button>
+          </div>
+        </div>
+        <div class="table-wrap" id="periodSummaryWrap">
+          <table id="periodSummaryTable"></table>
+        </div>
+      </div>
+
+      <!-- 7. Trend Chart -->
+      <div class="card card-pad space-y">
+        <div class="row-flex" style="justify-content:space-between;">
+          <div>
+            <h3 class="section-title">Trend wydatków vs Plan miesięczny</h3>
+            <p class="section-sub">Porównanie kolejnych miesięcy w Twoim budżecie.</p>
+          </div>
+          <div class="legend">
+            <span class="legend-item"><span class="pill-dot" style="background:var(--border-subtle);border:1px solid var(--text-muted);"></span> Plan</span>
+            <span class="legend-item"><span class="pill-dot" style="background:var(--chart-1);"></span> Wydatki bieżące</span>
+            <span class="legend-item"><span class="pill-dot" style="background:var(--chart-3);"></span> FWN</span>
+          </div>
+        </div>
+        <div class="chart-box" id="budgetTrendChart"></div>
+      </div>
+
+      <!-- 8. Norm History Table (no inner scrollbar) -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="section-title">Historia zmian norm budżetu</h3>
+            <p class="section-sub">Rejestr zmian limitów kategorii i planu łącznego.</p>
+          </div>
+          <button type="button" id="toggleAllHistoryBtn" class="btn btn-sm hidden">Pokaż wszystkie</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Od miesiąca</th>
+                <th>Kategoria</th>
+                <th class="num">Poprzednia → Zmiana</th>
+                <th class="num">Plan łączny po</th>
+                <th>Powód</th>
+              </tr>
+            </thead>
+            <tbody id="planHistoryBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: INWESTYCJE (myFund.pl + Finansowa Forteca, clear hierarchy) -->
+    <section id="tab-inwestycje" class="tab-panel hidden inv-stack">
+      <!-- 1. Uniform KPI Strip -->
+      <div class="inv-kpi-strip" id="invPeriodKpis"></div>
+
+      <!-- 2. Context Bar (Account Filter + Parameters) & Linked Limits -->
+      <div class="card card-pad inv-context-panel">
+        <div class="inv-context-top">
+          <div class="row-flex" style="gap:10px;">
+            <strong style="font-size:12.5px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.03em;">Konto:</strong>
+            <div class="segmented" id="invWrapperSeg">
+              <button type="button" data-val="all" class="active">Wszystkie</button>
+              <button type="button" data-val="standard">Zwykłe</button>
+              <button type="button" data-val="ike">IKE</button>
+              <button type="button" data-val="ikze">IKZE</button>
+              <button type="button" data-val="oki">OKI (przyszłe)</button>
+            </div>
+          </div>
+          <div class="param-group">
+            <div class="param-chip" title="Roczna inflacja używana do obliczania stopy zwrotu realnego">
+              <label for="invCpiInput">Inflacja CPI</label>
+              <input id="invCpiInput" type="text" inputmode="decimal" class="mini-input" value="3,5" />
+              <span class="param-unit">%</span>
+            </div>
+            <div class="param-chip" title="Maksymalne dopuszczalne odchylenie wagi klasy aktywów od celu przed alertem rebalancingu">
+              <label for="invBandInput">Korytarz</label>
+              <input id="invBandInput" type="text" inputmode="decimal" class="mini-input" value="5" />
+              <span class="param-unit">± p.p.</span>
+            </div>
+          </div>
+        </div>
+        <div id="invContextHint" class="muted" style="font-size:12px;"></div>
+        <div class="limit-grid" id="invLimitsGrid"></div>
+      </div>
+
+      <!-- 3. Unified Rebalancing & Portfolio Table -->
+      <div class="card inv-workspace">
+        <div class="card-header">
+          <div>
+            <h2 class="section-title">Portfel i rebalancing</h2>
+            <p class="section-sub">Edytuj wkład, wycenę lub cel % bezpośrednio w tabeli. Kolumny dopasowane do szerokości ekranu.</p>
+          </div>
+          <div class="row-flex">
+            <button type="button" id="addAssetBtn" class="btn btn-sm">+ Nowa klasa aktywów</button>
+            <button type="button" id="applyRebalanceBtn" class="btn btn-sm btn-success">Zaksięguj wpłaty</button>
+          </div>
+        </div>
+
+        <div class="inv-rebalance-bar">
+          <div class="rebal-group">
+            <span class="rebal-group-label">Nowa wpłata (zł)</span>
+            <div class="rebal-inline">
+              <input id="invDepositInput" type="text" inputmode="text" placeholder="np. 950,00" />
+              <button type="button" id="fillDepositFromBudgetBtn" class="btn btn-sm">Wstaw z budżetu</button>
+            </div>
+          </div>
+          <div class="rebal-group">
+            <span class="rebal-group-label">Tryb podziału</span>
+            <div class="segmented" id="invModeSeg">
+              <button type="button" data-val="buy_only" class="active">Tylko zakupy</button>
+              <button type="button" data-val="full">Kup i sprzedaj</button>
+            </div>
+          </div>
+          <div class="spacer"></div>
+          <div class="row-flex">
+            <span id="invBandAlert" class="tag tag-fwn hidden"></span>
+            <span id="invWeightWarn" class="tag tag-bad hidden">Suma wag docelowych ≠ 100%</span>
+          </div>
+        </div>
+
+        <div class="inv-table-wrap">
+          <table class="inv-table">
+            <colgroup>
+              <col style="width:19%;" />
+              <col style="width:9.5%;" />
+              <col style="width:8.5%;" />
+              <col style="width:9.5%;" />
+              <col style="width:9%;" />
+              <col style="width:9%;" />
+              <col style="width:7%;" />
+              <col style="width:6.5%;" />
+              <col style="width:6.5%;" />
+              <col style="width:12%;" />
+              <col style="width:3.5%;" />
+            </colgroup>
+            <thead>
+              <tr>
+                <th>Klasa aktywów</th>
+                <th class="num">Wkład od pocz.</th>
+                <th class="num">Wkład kwart.</th>
+                <th class="num">Wartość bież.</th>
+                <th class="num">Po wpłacie</th>
+                <th class="num">Zwrot</th>
+                <th class="num">Waga po</th>
+                <th class="num">Cel %</th>
+                <th class="num">Odch.</th>
+                <th class="num">Działanie</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="invTableBody"></tbody>
+            <tfoot id="invTableFoot"></tfoot>
+          </table>
+        </div>
+      </div>
+
+      <!-- Multi-account asset class summary (shown when a class exists on 2+ accounts) -->
+      <div id="invClassSummaryCard" class="card hidden">
+        <div class="card-header">
+          <div>
+            <h3 class="section-title">Podsumowanie łączne według klasy aktywów</h3>
+            <p class="section-sub">Połączenie pozycji rozłożonych na różne konta (np. Zwykłe + IKE + IKZE + OKI).</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Klasa aktywów</th>
+                <th>Konta</th>
+                <th class="num">Wkład łącznie</th>
+                <th class="num">Wartość łącznie</th>
+                <th class="num">Waga łączna</th>
+                <th class="num">Cel łącznie</th>
+              </tr>
+            </thead>
+            <tbody id="invClassSummaryBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 4. Full-width Portfolio Chart (uncropped axes & labels) -->
+      <div class="card card-pad space-y">
+        <div class="row-flex" style="justify-content:space-between;">
+          <div>
+            <h3 class="section-title">Wartość portfela vs Wkład własny</h3>
+            <p class="section-sub">Różnica między liniami pokazuje wypracowany zysk inwestycyjny w czasie.</p>
+          </div>
+          <div class="legend">
+            <span class="legend-item"><span class="pill-dot" style="background:var(--chart-1);"></span> Wartość portfela</span>
+            <span class="legend-item"><span class="pill-dot" style="background:var(--text-muted);"></span> Wkład własny</span>
+          </div>
+        </div>
+        <div class="chart-box" id="invChartBox"></div>
+      </div>
+
+      <!-- 5. Collapsible Secondary Modules -->
+      <details id="invTxDetails" class="card collapsible-card" open>
+        <summary class="collapsible-summary">
+          <div class="collapsible-title-row">
+            <svg class="collapsible-chevron" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"/></svg>
+            <div>
+              <div class="row-flex" style="gap:8px;">
+                <h3 class="section-title">Dziennik operacji inwestycyjnych</h3>
+                <span class="tab-badge" id="invTxCountBadge">0</span>
+              </div>
+              <p class="section-sub">Historia zakupów, sprzedaży, dywidend i odsetek — każde kupno aktualizuje wkład i limity IKE / IKZE / OKI.</p>
+            </div>
+          </div>
+          <div class="row-flex">
+            <button type="button" id="toggleAllInvTxBtn" class="btn btn-sm hidden">Pokaż wszystkie</button>
+            <button type="button" id="openInvTxModalBtn2" class="btn btn-sm btn-primary">+ Dodaj operację</button>
+          </div>
+        </summary>
+        <div id="invTxTableWrap" class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Data</th><th>Klasa aktywów</th><th>Operacja</th><th>Konto</th><th class="num">Kwota</th><th>Notatka</th><th class="num">Akcja</th></tr>
+            </thead>
+            <tbody id="invTxBody"></tbody>
+          </table>
+        </div>
+        <div id="invTxEmptyCta" class="inv-empty-cta hidden">
+          <strong>Brak zapisanych operacji inwestycyjnych</strong>
+          <p>Dodaj pierwszy zakup, sprzedaż, dywidendę lub odsetki, aby automatycznie aktualizować wkład oraz wykorzystanie limitów IKE / IKZE / OKI.</p>
+          <button type="button" id="openInvTxEmptyBtn" class="btn btn-sm btn-primary">+ Dodaj pierwszą operację</button>
+        </div>
+      </details>
+
+      <details id="invSnapDetails" class="card collapsible-card" open>
+        <summary class="collapsible-summary">
+          <div class="collapsible-title-row">
+            <svg class="collapsible-chevron" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"/></svg>
+            <div>
+              <div class="row-flex" style="gap:8px;">
+                <h3 class="section-title">Historia miesięczna (snapshoty)</h3>
+                <span class="tab-badge" id="invSnapCountBadge">0</span>
+              </div>
+              <p class="section-sub">Podstawa do wyliczania stóp zwrotu TWR, XIRR oraz wykresu powyżej.</p>
+            </div>
+          </div>
+          <div class="row-flex">
+            <button type="button" id="saveCurrentSnapBtn" class="btn btn-sm btn-primary">Zapisz stan miesiąca</button>
+          </div>
+        </summary>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Miesiąc</th><th class="num">Wartość</th><th class="num">Wkład</th><th class="num">Zysk mies.</th><th class="num" style="width:74px;">Akcja</th></tr>
+            </thead>
+            <tbody id="snapTableBody"></tbody>
+          </table>
+        </div>
+      </details>
+    </section>
+
+    <!-- TAB 4: PRZYCHODY -->
+    <section id="tab-przychody" class="tab-panel hidden space-y">
+      <div class="card card-pad space-y">
+        <div>
+          <h2 class="section-title">Dodaj przychód</h2>
+          <p class="section-sub">Zmiany automatycznie aktualizują <strong>Budżet &amp; FWN</strong> i wyliczaną nadwyżkę.</p>
+        </div>
+        <form id="incomeForm" class="grid grid-income-form">
+          <div>
+            <label class="field-label" for="incDate">Data</label>
+            <div class="date-pl-wrap">
+              <input id="incDate" type="text" class="date-pl-input" inputmode="numeric" maxlength="10" placeholder="dd/mm/rrrr" required />
+              <button type="button" class="date-pl-cal-btn" title="Wybierz z kalendarza" aria-label="Wybierz datę z kalendarza">
+                <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+              </button>
+              <input type="date" class="date-pl-native" tabindex="-1" aria-hidden="true" />
+            </div>
+          </div>
+          <div>
+            <label class="field-label" for="incSource">Źródło</label>
+            <input id="incSource" type="text" placeholder="np. Wynagrodzenie, Premia, Zwrot..." required />
+          </div>
+          <div>
+            <label class="field-label" for="incAmount">Kwota (zł)</label>
+            <input id="incAmount" type="text" inputmode="decimal" placeholder="np. 5400" required />
+          </div>
+          <div>
+            <button type="submit" class="btn btn-primary" style="width:100%;height:36px;">Dodaj</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="card">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Data</th>
+                <th>Źródło</th>
+                <th class="num">Kwota</th>
+                <th class="num" style="width:60px;"></th>
+              </tr>
+            </thead>
+            <tbody id="incTableBody"></tbody>
+            <tfoot>
+              <tr>
+                <td colspan="2">Suma przychodów w miesiącu</td>
+                <td class="num text-success" id="incTotalCell">0,00 zł</td>
+                <td></td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+        <div id="incEmpty" class="empty-state hidden">Brak przychodów w wybranym miesiącu.</div>
+      </div>
+    </section>
+
+    <!-- TAB 5: STAN KONTA (Finansowa Forteca + Rankingi) -->
+    <section id="tab-konto" class="tab-panel hidden space-y">
+      <!-- Finansowa Forteca KPI strip -->
+      <div class="kpi-strip">
+        <div class="kpi-cell">
+          <div class="kpi-label">Wartość Netto (Aktywa − Długi)</div>
+          <div class="kpi-val" id="fortNetWorth">0,00 zł</div>
+          <div class="kpi-sub" id="fortAssetsSub">Aktywa: 0 zł · Długi: 0 zł</div>
+        </div>
+        <div class="kpi-cell">
+          <div class="kpi-label">Poduszka bezpieczeństwa</div>
+          <div class="kpi-val" id="fortCushionMonths">0,0 / 6 mies.</div>
+          <div class="progress-row" style="margin-top:4px;">
+            <div class="progress-track"><div class="progress-fill" id="fortCushionBar" style="width:0%;background:var(--success);"></div></div>
+          </div>
+          <div class="kpi-sub" id="fortCushionSub">Śr. koszty: 0 zł/mies.</div>
+        </div>
+        <div class="kpi-cell">
+          <div class="kpi-label">Odsetki roczne (netto -19%)</div>
+          <div class="kpi-val text-success" id="fortInterestNet">0,00 zł</div>
+          <div class="kpi-sub" id="fortInterestSub">z kont i lokat</div>
+        </div>
+        <div class="kpi-cell">
+          <div class="kpi-label">Promocje bankowe</div>
+          <div class="kpi-val" id="fortPromoStatus">Brak alertów</div>
+          <div class="kpi-sub" id="fortPromoSub">pilnowanie końców lokat</div>
+        </div>
+      </div>
+
+      <div class="row-flex" style="justify-content:space-between;">
+        <div>
+          <h2 class="section-title">Konta, lokaty FWN i zobowiązania</h2>
+          <p class="section-sub">Ustaw oprocentowanie roczne i datę końca promocji lokaty — aplikacja przypomni przed zakończeniem.</p>
+        </div>
+        <div class="row-flex">
+          <button type="button" id="addAccountBtn" class="btn btn-sm">+ Konto / lokata</button>
+          <button type="button" id="addLiabilityBtn" class="btn btn-sm">+ Zobowiązanie (kredyt/rata)</button>
+        </div>
+      </div>
+
+      <div class="grid grid-kpi" id="accountsGrid"></div>
+
+      <div class="card card-pad space-y">
+        <div class="row-flex" style="justify-content:space-between;">
+          <div>
+            <h3 class="section-title">Struktura aktywów (konta + portfel inwestycyjny)</h3>
+            <p class="section-sub" id="accountsInterestSummary">Szacowane odsetki roczne netto: 0,00 zł</p>
+          </div>
+          <div style="font-size:20px;font-weight:700;" class="num" id="netWorthTotal">0,00 zł</div>
+        </div>
+        <div class="asset-bar" id="netWorthBar"></div>
+        <div class="legend" id="netWorthLegend"></div>
+      </div>
+
+      <div class="card card-pad space-y">
+        <h3 class="section-title">Szybkie uzgodnienie salda z bankiem</h3>
+        <div class="grid grid-3">
+          <div>
+            <label class="field-label">Wyliczone saldo konta bieżącego (ROR)</label>
+            <div class="code-box num font-bold" id="recExpected">0,00 zł</div>
+          </div>
+          <div>
+            <label class="field-label" for="recActual">Saldo z aplikacji bankowej (zł)</label>
+            <input id="recActual" type="text" inputmode="text" placeholder="wpisz kwotę z banku..." />
+          </div>
+          <div>
+            <label class="field-label">Wynik porównania</label>
+            <div class="code-box" id="recResult">Wpisz saldo z banku</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Offline-safe curated links + manual RSS refresh from marciniwuc.com -->
+      <div class="card card-pad space-y">
+        <div class="row-flex" style="justify-content:space-between;">
+          <div>
+            <h3 class="section-title">Rankingi i okazje — Finanse Bardzo Osobiste (marciniwuc.com)</h3>
+            <p class="section-sub">Aplikacja nic nie pobiera w tle. Kliknij przycisk po prawej tylko wtedy, gdy chcesz pobrać najnowsze wpisy z kanału RSS.</p>
+          </div>
+          <div class="row-flex">
+            <span class="muted" id="fboLastUpdated" style="font-size:12px;">Nie odświeżano</span>
+            <button type="button" id="refreshFboBtn" class="btn btn-sm btn-primary">Odśwież wpisy z marciniwuc.com</button>
+          </div>
+        </div>
+        <div class="rankings-grid">
+          <a class="ranking-link" href="https://marciniwuc.com/ranking-lokat/" target="_blank" rel="noopener noreferrer">
+            <strong>Ranking lokat →</strong>
+            <span>Aktualne promocje lokat terminowych (np. pod FWN)</span>
+          </a>
+          <a class="ranking-link" href="https://marciniwuc.com/ranking-kont-oszczednosciowych/" target="_blank" rel="noopener noreferrer">
+            <strong>Konta oszczędnościowe →</strong>
+            <span>Gdzie trzymać poduszkę bezpieczeństwa i wolne środki</span>
+          </a>
+          <a class="ranking-link" href="https://marciniwuc.com/ranking-kont-osobistych/" target="_blank" rel="noopener noreferrer">
+            <strong>Konta osobiste (ROR) →</strong>
+            <span>Darmowe konta codzienne i aktualne premie</span>
+          </a>
+          <a class="ranking-link" href="https://marciniwuc.com/ranking-ike/" target="_blank" rel="noopener noreferrer">
+            <strong>Ranking IKE →</strong>
+            <span>Konta bez podatku Belki pod długoterminowe inwestycje</span>
+          </a>
+          <a class="ranking-link" href="https://marciniwuc.com/ranking-ikze/" target="_blank" rel="noopener noreferrer">
+            <strong>Ranking IKZE →</strong>
+            <span>Odliczenie od podatku PIT + 0% podatku Belki</span>
+          </a>
+          <a class="ranking-link" href="https://marciniwuc.com/strona-z-wpisami/" target="_blank" rel="noopener noreferrer">
+            <strong>Najnowsze wpisy FBO →</strong>
+            <span>Artykuły, analizy i porady Marcina Iwucia</span>
+          </a>
+        </div>
+        <div>
+          <div class="muted" style="font-size:12px;font-weight:600;margin-bottom:6px;">Ostatnie wpisy z bloga (zapisane lokalnie po odświeżeniu):</div>
+          <div id="fboFeedList" class="fbo-feed-list">
+            <div class="empty-state" style="padding:16px;">Kliknij <strong>„Odśwież wpisy z marciniwuc.com”</strong>, aby pobrać najnowsze artykuły i rankingi.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </div>
+
+  <!-- MODAL: IMPORT HUB (wybór CSV lub Excel) -->
+  <div id="importHubModal" class="modal-backdrop hidden">
+    <div class="modal modal-sm">
+      <div class="modal-head">
+        <div>
+          <h2>Import danych</h2>
+          <p>Wybierz źródło — oba działają w 100% lokalnie.</p>
+        </div>
+        <button type="button" class="btn btn-sm btn-icon" data-close="importHubModal">✕</button>
+      </div>
+      <div class="modal-body space-y">
+        <button type="button" id="hubOpenCsvBtn" class="ranking-link" style="width:100%;text-align:left;cursor:pointer;">
+          <strong>Wyciąg CSV z banku →</strong>
+          <span>mBank, ING, PKO BP, Pekao, Santander, Revolut i inne (auto-kategoryzacja + duplikaty)</span>
+        </button>
+        <button type="button" id="hubOpenXlsxBtn" class="ranking-link" style="width:100%;text-align:left;cursor:pointer;">
+          <strong>Twój plik Excel (.xlsx / Finanse.xlsx) →</strong>
+          <span>Jednorazowy import nowego arkusza Wydatki, starego Koszty, Przychody i klas aktywów</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: IMPORT EXCEL (.xlsx — Finanse.xlsx) -->
+  <div id="xlsxModal" class="modal-backdrop hidden">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <div>
+          <h2>Import historii z Excela (.xlsx / Finanse.xlsx)</h2>
+          <p>Automatycznie odczytuje nowy arkusz <strong>Wydatki</strong>, stary nieregularny arkusz <strong>Koszty</strong> (przez graf formuł), <strong>Przychody</strong> oraz klasy aktywów ze <strong>Stan Konta</strong>.</p>
+        </div>
+        <button type="button" class="btn btn-sm btn-icon" data-close="xlsxModal">✕</button>
+      </div>
+      <div class="modal-body space-y">
+        <div class="row-flex" style="justify-content:space-between;">
+          <button type="button" id="xlsxLoadLocalBtn" class="btn btn-primary hidden">⚡ Wczytaj Finanse.xlsx z folderu aplikacji</button>
+          <span class="muted" style="font-size:12px;">Lub wybierz inny plik .xlsx poniżej</span>
+        </div>
+
+        <div class="dropzone" id="xlsxDropzone">
+          <input type="file" id="xlsxFileInput" accept=".xlsx" class="hidden" />
+          <strong>Kliknij, aby wybrać plik .xlsx</strong> lub przeciągnij go tutaj.
+        </div>
+
+        <div id="xlsxPreviewBox" class="hidden space-y">
+          <div class="grid grid-kpi" id="xlsxStatsGrid"></div>
+
+          <div class="card card-pad space-y" style="background:var(--surface-alt);">
+            <strong>Wybierz, co zaimportować:</strong>
+            <label class="row-flex" style="cursor:pointer;font-size:13px;">
+              <input id="xlsxOptWydatki" type="checkbox" checked style="width:auto;min-height:0;" />
+              <span id="xlsxOptWydatkiLabel">Nowy arkusz Wydatki</span>
+            </label>
+            <label class="row-flex" style="cursor:pointer;font-size:13px;">
+              <input id="xlsxOptKoszty" type="checkbox" checked style="width:auto;min-height:0;" />
+              <span id="xlsxOptKosztyLabel">Stary arkusz Koszty (auto-kategoryzacja, bez dublowania miesięcy z Wydatki)</span>
+            </label>
+            <label class="row-flex" style="cursor:pointer;font-size:13px;">
+              <input id="xlsxOptPrzychody" type="checkbox" checked style="width:auto;min-height:0;" />
+              <span id="xlsxOptPrzychodyLabel">Arkusz Przychody</span>
+            </label>
+            <label class="row-flex" style="cursor:pointer;font-size:13px;">
+              <input id="xlsxOptAssets" type="checkbox" style="width:auto;min-height:0;" />
+              <span id="xlsxOptAssetsLabel">Zastąp klasy aktywów danymi ze Stan Konta</span>
+            </label>
+            <label class="row-flex" style="cursor:pointer;font-size:13px;padding-top:6px;border-top:1px solid var(--border);">
+              <input id="xlsxOptClearDemo" type="checkbox" checked style="width:auto;min-height:0;" />
+              <span><strong>Wyczyść przykładowe dane demo</strong> przed importem</span>
+            </label>
+          </div>
+
+          <div id="xlsxSamplePreview" class="table-wrap" style="max-height:220px;overflow-y:auto;border:1px solid var(--border);border-radius:10px;"></div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <span class="muted" id="xlsxFootInfo" style="font-size:12px;">Wczytaj plik, aby zobaczyć podgląd przed importem.</span>
+        <div class="row-flex">
+          <button type="button" class="btn" data-close="xlsxModal">Anuluj</button>
+          <button type="button" id="xlsxConfirmImportBtn" class="btn btn-primary" disabled>Importuj wybrane dane</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: CSV IMPORT -->
+  <div id="csvModal" class="modal-backdrop hidden">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <div>
+          <h2>Uniwersalny import CSV z dowolnego banku</h2>
+          <p>Działa 100% lokalnie (mBank, ING, PKO BP, Pekao, Santander, Millennium, Revolut i inne). Automatycznie wykrywa kodowanie, separator, kolumny i duplikaty.</p>
+        </div>
+        <button type="button" class="btn btn-sm btn-icon" data-close="csvModal">✕</button>
+      </div>
+      <div class="modal-body space-y">
+        <div class="dropzone" id="csvDropzone">
+          <input type="file" id="csvFileInput" accept=".csv,.txt" class="hidden" />
+          <strong>Kliknij, aby wybrać plik CSV z banku</strong> lub przeciągnij go tutaj.<br/>
+          <span class="muted" style="font-size:12px;">Obsługa UTF-8 i Windows-1250 · Możesz też wkleić tekst CSV poniżej</span>
+        </div>
+
+        <details id="csvMappingDetails">
+          <summary style="cursor:pointer;font-weight:600;font-size:12.5px;padding:6px 0;">Zaawansowane mapowanie kolumn i profile banków (opcjonalne)</summary>
+          <div class="card card-pad space-y" style="margin-top:6px;">
+            <div class="grid grid-3">
+              <div>
+                <label class="field-label" for="csvProfileSelect">Wczytaj zapisany profil</label>
+                <select id="csvProfileSelect"></select>
+              </div>
+              <div>
+                <label class="field-label" for="csvEncodingSel">Kodowanie znaków</label>
+                <select id="csvEncodingSel">
+                  <option value="auto">Auto (UTF-8 / Windows-1250)</option>
+                  <option value="utf-8">UTF-8</option>
+                  <option value="windows-1250">Windows-1250 (polskie znaki)</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="csvSepSel">Separator</label>
+                <select id="csvSepSel">
+                  <option value="">Auto</option>
+                  <option value=";">Średnik (;)</option>
+                  <option value=",">Przecinek (,)</option>
+                  <option value="&#9;">Tabulator</option>
+                </select>
+              </div>
+            </div>
+            <div class="grid grid-3" id="csvColMapInputs">
+              <div>
+                <label class="field-label" for="csvDateCol">Kolumna Data</label>
+                <select id="csvDateCol"></select>
+              </div>
+              <div>
+                <label class="field-label" for="csvDescCol">Kolumna Opis / Kontrahent</label>
+                <select id="csvDescCol"></select>
+              </div>
+              <div>
+                <label class="field-label" for="csvAmountCol">Kolumna Kwota</label>
+                <select id="csvAmountCol"></select>
+              </div>
+            </div>
+            <div class="row-flex">
+              <button type="button" id="csvApplyMapBtn" class="btn btn-sm btn-primary">Przelicz podgląd</button>
+              <input id="csvProfileName" type="text" placeholder="Nazwa profilu banku (np. mBank)" style="max-width:220px;" />
+              <button type="button" id="csvSaveProfileBtn" class="btn btn-sm">Zapisz profil</button>
+            </div>
+          </div>
+        </details>
+
+        <div id="csvPreviewSection" class="hidden space-y">
+          <div class="row-flex" style="justify-content:space-between;">
+            <span id="csvMetaInfo" class="tag tag-muted"></span>
+            <label class="row-flex" style="font-size:12px;cursor:pointer;">
+              <input type="checkbox" id="csvIncludeIncomes" checked style="width:auto;accent-color:var(--primary);" />
+              <span>Pokazuj też wpływy (przychody)</span>
+            </label>
+          </div>
+          <div class="table-wrap" style="max-height:360px;overflow-y:auto;border:1px solid var(--border);border-radius:10px;">
+            <table>
+              <thead>
+                <tr>
+                  <th class="center" style="width:36px;"><input type="checkbox" id="csvSelectAll" style="width:auto;" /></th>
+                  <th>Data / Opis z banku</th>
+                  <th>Kategoria / FWN</th>
+                  <th class="center">Status</th>
+                  <th class="num">Kwota</th>
+                  <th class="num">Narzędzia</th>
+                </tr>
+              </thead>
+              <tbody id="csvPreviewBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <div class="muted" id="csvSummaryText" style="font-size:12.5px;">Wybierz plik CSV, aby zobaczyć podgląd.</div>
+        <div class="row-flex">
+          <button type="button" class="btn" data-close="csvModal">Anuluj</button>
+          <button type="button" id="csvConfirmImportBtn" class="btn btn-primary" disabled>Zaimportuj zaznaczone</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: SPLIT RECEIPT -->
+  <div id="splitModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <div>
+          <h2>Rozbij paragon na kategorie</h2>
+          <p>Np. paragon z Biedronki na 100 zł: wpisz 25 zł jako <strong>ROZRYWKA</strong> (piwo), a reszta <strong>75 zł</strong> sama zostanie w <strong>JEDZENIE</strong>.</p>
+        </div>
+        <button type="button" class="btn btn-sm btn-icon" data-close="splitModal">✕</button>
+      </div>
+      <div class="modal-body space-y">
+        <div class="grid grid-3">
+          <div>
+            <label class="field-label" for="splitTotal">Kwota całego paragonu (zł)</label>
+            <input id="splitTotal" type="text" inputmode="decimal" placeholder="100,00" />
+          </div>
+          <div>
+            <label class="field-label" for="splitDate">Data</label>
+            <div class="date-pl-wrap">
+              <input id="splitDate" type="text" class="date-pl-input" inputmode="numeric" maxlength="10" placeholder="dd/mm/rrrr" />
+              <button type="button" class="date-pl-cal-btn" title="Wybierz z kalendarza" aria-label="Wybierz datę z kalendarza">
+                <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+              </button>
+              <input type="date" class="date-pl-native" tabindex="-1" aria-hidden="true" />
+            </div>
+          </div>
+          <div>
+            <label class="field-label" for="splitBaseDesc">Sklep / opis główny</label>
+            <input id="splitBaseDesc" type="text" placeholder="np. Biedronka zakupy" />
+          </div>
+        </div>
+
+        <div id="splitRowsWrap" class="space-y"></div>
+
+        <div class="row-flex" style="justify-content:space-between;">
+          <button type="button" id="splitAddPartBtn" class="btn btn-sm">+ Dodaj kolejną część</button>
+          <div id="splitBalanceHint" class="tag tag-ok">Do rozdzielenia: 0,00 zł</div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <span class="muted" style="font-size:12px;">Wszystkie części zostaną powiązane znacznikiem „Podzielony”.</span>
+        <div class="row-flex">
+          <button type="button" class="btn" data-close="splitModal">Anuluj</button>
+          <button type="button" id="splitSaveBtn" class="btn btn-primary">Zapisz podział</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: SETTINGS (PLANS, RULES, FIXED, RESET) -->
+  <div id="settingsModal" class="modal-backdrop hidden">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <div>
+          <h2>Ustawienia, Reguły i Stałe wydatki</h2>
+          <p>Konfiguracja planu miesięcznego, słownika autopodpowiedzi oraz szablonów na start miesiąca.</p>
+        </div>
+        <button type="button" class="btn btn-sm btn-icon" data-close="settingsModal">✕</button>
+      </div>
+      <div class="modal-body space-y">
+        <div class="segmented" id="settingsSubTabs">
+          <button type="button" data-sub="plans" class="active">Plan kategorii</button>
+          <button type="button" data-sub="rules">Reguły auto-kategorii</button>
+          <button type="button" data-sub="fixed">Stałe miesięczne</button>
+          <button type="button" data-sub="tools">Telefon (QR) i Kalkulator</button>
+          <button type="button" data-sub="danger">Dane / Reset</button>
+        </div>
+
+        <div id="set-plans" class="set-panel space-y">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Kategoria</th><th>Grupa</th><th class="num">Plan/mies. (zł)</th><th class="num">Akcja</th></tr>
+              </thead>
+              <tbody id="setPlansBody"></tbody>
+            </table>
+          </div>
+          <form id="addCatForm" class="grid grid-3" style="padding-top:8px;border-top:1px solid var(--border-subtle);">
+            <input id="newCatName" type="text" placeholder="Nowa kategoria..." required />
+            <select id="newCatGroup">
+              <option value="monthly">Budżet miesięczny</option>
+              <option value="fwn">Podkategoria FWN</option>
+            </select>
+            <div class="row-flex">
+              <input id="newCatPlan" type="text" inputmode="decimal" placeholder="Plan (zł)" style="flex:1;" />
+              <button type="submit" class="btn btn-primary btn-sm">Dodaj</button>
+            </div>
+          </form>
+        </div>
+
+        <div id="set-rules" class="set-panel hidden space-y">
+          <form id="addRuleForm" class="grid grid-3">
+            <input id="newRuleKw" type="text" placeholder="Słowo kluczowe (np. rossmann)" required />
+            <select id="newRuleCat"></select>
+            <div class="row-flex">
+              <label class="checkbox-pill"><input id="newRuleFwn" type="checkbox" /><span>FWN</span></label>
+              <button type="submit" class="btn btn-primary btn-sm" style="flex:1;">Dodaj regułę</button>
+            </div>
+          </form>
+          <div class="table-wrap" style="max-height:320px;overflow-y:auto;">
+            <table>
+              <thead><tr><th>Słowo kluczowe</th><th>Kategoria</th><th class="center">FWN</th><th></th></tr></thead>
+              <tbody id="setRulesBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div id="set-fixed" class="set-panel hidden space-y">
+          <form id="addFixedForm" class="grid grid-income-form">
+            <input id="newFixDesc" type="text" placeholder="Opis (np. Czynsz)" required />
+            <select id="newFixCat"></select>
+            <input id="newFixAmount" type="text" inputmode="decimal" placeholder="Kwota (zł)" required />
+            <button type="submit" class="btn btn-primary btn-sm">Dodaj szablon</button>
+          </form>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Opis</th><th>Kategoria</th><th class="num">Kwota</th><th></th></tr></thead>
+              <tbody id="setFixedBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div id="set-tools" class="set-panel hidden space-y">
+          <div class="grid grid-2">
+            <div class="card card-pad space-y">
+              <h3 class="section-title">Dostęp z telefonu (Wi-Fi / kod QR)</h3>
+              <p class="section-sub">Otwórz swój lokalny budżet na telefonie w domowej sieci bez chmury.</p>
+              <button type="button" id="openPhoneBtn" class="btn btn-primary">Pokaż kod QR i instrukcję</button>
+            </div>
+            <div class="card card-pad space-y">
+              <h3 class="section-title">Kalkulator podręczny</h3>
+              <p class="section-sub">Pamiętaj: w każdym polu kwoty możesz też wpisać np. <code>3x4,8</code> lub <code>12+8,5</code>.</p>
+              <button type="button" id="toggleCalcBtn" class="btn">Otwórz kalkulator</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="set-danger" class="set-panel hidden space-y">
+          <div class="card card-pad space-y">
+            <h3 class="section-title">Czysty start (usuń dane przykładowe)</h3>
+            <p class="section-sub">Usuwa wszystkie przykładowe wydatki, przychody, snapshoty i zeruje salda kont. Zachowuje wszystkie kategorie, limity planu i reguły autopodpowiedzi.</p>
+            <button type="button" id="resetDemoBtnModal" class="btn" style="border-color:var(--danger);color:var(--danger);">Wyczyść dane i zacznij od zera</button>
+          </div>
+          <div class="card card-pad space-y">
+            <h3 class="section-title">Lokalizacja plików na dysku</h3>
+            <div class="code-box" id="pathsInfoBox">—</div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <span class="muted" style="font-size:12px;">Wszystkie zmiany zapisują się od razu w pliku SQLite.</span>
+        <button type="button" class="btn btn-primary" data-close="settingsModal">Gotowe</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: PHONE / QR -->
+  <div id="phoneModal" class="modal-backdrop hidden">
+    <div class="modal modal-sm">
+      <div class="modal-head">
+        <div>
+          <h2>Korzystanie na telefonie (Wi-Fi)</h2>
+          <p>Aplikacja działa jak strona PWA — bez chmury i bez instalacji ze sklepu.</p>
+        </div>
+        <button type="button" class="btn btn-sm btn-icon" data-close="phoneModal">✕</button>
+      </div>
+      <div class="modal-body space-y" id="phoneModalBody"></div>
+      <div class="modal-foot">
+        <span class="muted" style="font-size:11.5px;">Dane nadal zostają tylko na Twoim komputerze.</span>
+        <button type="button" class="btn btn-primary" data-close="phoneModal">Zamknij</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: NOWA KLASA AKTYWÓW -->
+  <div id="assetModal" class="modal-backdrop hidden">
+    <div class="modal modal-sm">
+      <div class="modal-head">
+        <div>
+          <h2 id="assetModalTitle">Nowa klasa aktywów</h2>
+          <p>Możesz dodać to samo aktywo osobno na różnych kontach (np. Akcje na <strong>Zwykłe</strong> i osobno na <strong>IKE</strong>).</p>
+        </div>
+        <button type="button" class="btn btn-sm btn-icon" data-close="assetModal">✕</button>
+      </div>
+      <div class="modal-body space-y">
+        <div>
+          <span class="field-label" style="display:block;">Szybkie podpowiedzi:</span>
+          <div class="preset-chips" id="assetPresets">
+            <button type="button" class="preset-chip" data-name="ETF Akcje Świat" data-color="#1e3a5f">ETF Akcje Świat</button>
+            <button type="button" class="preset-chip" data-name="Obligacje skarbowe (EDO/COI)" data-color="#15803d">Obligacje (EDO/COI)</button>
+            <button type="button" class="preset-chip" data-name="Złoto" data-color="#b45309">Złoto</button>
+            <button type="button" class="preset-chip" data-name="Akcje rynków wschodzących" data-color="#6d28d9">Rynki wschodzące</button>
+            <button type="button" class="preset-chip" data-name="Gotówka / Lokata inwestycyjna" data-color="#0f766e">Gotówka / Lokata</button>
+          </div>
+        </div>
+        <div>
+          <label class="field-label" for="assetName">Nazwa klasy aktywów</label>
+          <input id="assetName" type="text" placeholder="np. ETF S&amp;P 500 lub Obligacje EDO" required />
+          <div id="assetExistingAccountsHint" class="muted hidden" style="font-size:12px;margin-top:4px;"></div>
+        </div>
+        <div>
+          <label class="field-label">Typ konta podatkowego</label>
+          <div class="segmented" id="assetWrapperSeg" style="width:100%;">
+            <button type="button" data-val="standard" class="active" style="flex:1;">Zwykłe</button>
+            <button type="button" data-val="ike" style="flex:1;">IKE (0%)</button>
+            <button type="button" data-val="ikze" style="flex:1;">IKZE (0%)</button>
+            <button type="button" data-val="oki" style="flex:1;">OKI (przyszłe)</button>
+          </div>
+          <div id="assetWrapperDesc" class="muted" style="font-size:11.5px;margin-top:4px;">Konto zwykłe: od zysków naliczany jest podatek Belki (19%).</div>
+        </div>
+        <div class="grid grid-3">
+          <div>
+            <label class="field-label" for="assetWeight">Waga docelowa (%)</label>
+            <input id="assetWeight" type="text" inputmode="decimal" placeholder="np. 10" />
+          </div>
+          <div>
+            <label class="field-label" for="assetContrib">Wkład pocz. (zł)</label>
+            <input id="assetContrib" type="text" inputmode="text" value="0" />
+          </div>
+          <div>
+            <label class="field-label" for="assetValue">Wartość bież. (zł)</label>
+            <input id="assetValue" type="text" inputmode="text" placeholder="jak wkład" />
+          </div>
+        </div>
+        <div id="assetWeightHint" class="effect-box"></div>
+        <div>
+          <label class="field-label">Kolor na wykresie</label>
+          <div class="color-pick-row" id="assetColors">
+            <button type="button" class="color-swatch active" data-color="#1e3a5f" style="background:#1e3a5f;"></button>
+            <button type="button" class="color-swatch" data-color="#15803d" style="background:#15803d;"></button>
+            <button type="button" class="color-swatch" data-color="#b45309" style="background:#b45309;"></button>
+            <button type="button" class="color-swatch" data-color="#6d28d9" style="background:#6d28d9;"></button>
+            <button type="button" class="color-swatch" data-color="#0f766e" style="background:#0f766e;"></button>
+            <button type="button" class="color-swatch" data-color="#b91c1c" style="background:#b91c1c;"></button>
+            <button type="button" class="color-swatch" data-color="#4b5563" style="background:#4b5563;"></button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn" data-close="assetModal">Anuluj</button>
+        <button type="button" id="assetSaveBtn" class="btn btn-primary">Dodaj klasę aktywów</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: DODAJ ZAKUP / OPERACJĘ INWESTYCYJNĄ -->
+  <div id="invTxModal" class="modal-backdrop hidden">
+    <div class="modal modal-sm">
+      <div class="modal-head">
+        <div>
+          <h2>Dodaj zakup lub operację inwestycyjną</h2>
+          <p>Kwota może być wyrażeniem matematycznym, np. <strong>3x500</strong>.</p>
+        </div>
+        <button type="button" class="btn btn-sm btn-icon" data-close="invTxModal">✕</button>
+      </div>
+      <div class="modal-body space-y">
+        <div>
+          <label class="field-label">Rodzaj operacji</label>
+          <div class="segmented" id="txModalTypeSeg" style="width:100%;">
+            <button type="button" data-val="buy" class="active" style="flex:1;">Kupno / Wpłata</button>
+            <button type="button" data-val="sell" style="flex:1;">Sprzedaż</button>
+            <button type="button" data-val="dividend" style="flex:1;">Dywidenda</button>
+            <button type="button" data-val="interest" style="flex:1;">Odsetki</button>
+          </div>
+        </div>
+        <div>
+          <div class="row-flex" style="justify-content:space-between;margin-bottom:4px;">
+            <label class="field-label" for="txModalAsset" style="margin:0;">Klasa aktywów</label>
+            <button type="button" id="txModalAddAssetLink" class="btn btn-sm" style="padding:2px 7px;font-size:11.5px;">+ Nowa klasa</button>
+          </div>
+          <select id="txModalAsset"></select>
+        </div>
+        <div class="grid grid-2">
+          <div>
+            <label class="field-label" for="txModalAmount">Kwota (zł)</label>
+            <input id="txModalAmount" type="text" inputmode="text" placeholder="np. 500 lub 3x200" />
+            <div id="txModalExprPreview" class="expr-preview"></div>
+          </div>
+          <div>
+            <label class="field-label" for="txModalDate">Data operacji</label>
+            <div class="date-pl-wrap">
+              <input id="txModalDate" type="text" class="date-pl-input" inputmode="numeric" maxlength="10" placeholder="dd/mm/rrrr" />
+              <button type="button" class="date-pl-cal-btn" title="Wybierz z kalendarza" aria-label="Wybierz datę z kalendarza">
+                <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+              </button>
+              <input type="date" class="date-pl-native" tabindex="-1" aria-hidden="true" />
+            </div>
+          </div>
+        </div>
+        <div>
+          <label class="field-label" for="txModalNote">Notatka (opcjonalnie)</label>
+          <input id="txModalNote" type="text" placeholder="np. regularna wpłata grudniowa" />
+        </div>
+        <div id="txModalEffectHint" class="effect-box">Wybierz klasę aktywów i wpisz kwotę, aby zobaczyć efekt.</div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn" data-close="invTxModal">Anuluj</button>
+        <button type="button" id="txModalSaveBtn" class="btn btn-primary">Zapisz operację</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: DODAJ KONTO / LOKATĘ / ZOBOWIĄZANIE -->
+  <div id="accountModal" class="modal-backdrop hidden">
+    <div class="modal modal-sm">
+      <div class="modal-head">
+        <div>
+          <h2 id="accountModalTitle">Dodaj konto lub lokatę</h2>
+          <p>Uzupełnij saldo, oprocentowanie i ewentualną datę końca promocji.</p>
+        </div>
+        <button type="button" class="btn btn-sm btn-icon" data-close="accountModal">✕</button>
+      </div>
+      <div class="modal-body space-y">
+        <div>
+          <label class="field-label" for="accModalType">Rodzaj pozycji</label>
+          <select id="accModalType">
+            <option value="savings">Konto oszczędnościowe / Poduszka bezpieczeństwa</option>
+            <option value="fwn">Lokata / Subkonto FWN</option>
+            <option value="free_invest">Wolne środki pod inwestycje</option>
+            <option value="ror">Konto bieżące (ROR)</option>
+            <option value="liability">Zobowiązanie (kredyt, raty, karta — minus Wartość Netto)</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="accModalName">Nazwa</label>
+          <input id="accModalName" type="text" placeholder="np. Lokata Velo 6% lub Kredyt ratalny" />
+        </div>
+        <div class="grid grid-2">
+          <div>
+            <label class="field-label" for="accModalBalance">Aktualne saldo (zł)</label>
+            <input id="accModalBalance" type="text" inputmode="text" value="0" />
+          </div>
+          <div>
+            <label class="field-label" for="accModalRate">Oprocentowanie roczne (%)</label>
+            <input id="accModalRate" type="text" inputmode="decimal" value="0" />
+          </div>
+        </div>
+        <div id="accModalPromoWrap">
+          <label class="field-label" for="accModalPromo">Koniec promocji oprocentowania (opcjonalnie)</label>
+          <div class="date-pl-wrap">
+            <input id="accModalPromo" type="text" class="date-pl-input" inputmode="numeric" maxlength="10" placeholder="dd/mm/rrrr" />
+            <button type="button" class="date-pl-cal-btn" title="Wybierz z kalendarza" aria-label="Wybierz datę z kalendarza">
+              <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+            </button>
+            <input type="date" class="date-pl-native" tabindex="-1" aria-hidden="true" />
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn" data-close="accountModal">Anuluj</button>
+        <button type="button" id="accModalSaveBtn" class="btn btn-primary">Zapisz</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: NORMY BUDŻETU + SUGESTIE Z HISTORII -->
+  <div id="normyModal" class="modal-backdrop hidden">
+    <div class="modal modal-lg" style="max-width:780px;">
+      <div class="modal-head">
+        <div>
+          <h2>Dostosuj normy budżetu miesięcznego</h2>
+          <p>Aplikacja podpowiada korekty na podstawie Twoich faktycznych średnich wydatków.</p>
+        </div>
+        <button type="button" class="btn btn-sm btn-icon" data-close="normyModal">✕</button>
+      </div>
+      <div class="modal-body space-y">
+        <div class="row-flex" style="justify-content:space-between;">
+          <div class="row-flex">
+            <span class="muted" style="font-size:12.5px;font-weight:600;">Porównaj ze średnią z ostatnich:</span>
+            <div class="segmented" id="sugMonthsSeg">
+              <button type="button" data-m="3" class="active">3 mies.</button>
+              <button type="button" data-m="6">6 mies.</button>
+              <button type="button" data-m="12">12 mies.</button>
+            </div>
+          </div>
+          <button type="button" id="applyAllSugBtn" class="btn btn-sm">Zastosuj wszystkie sugestie</button>
+        </div>
+        <div class="kv-highlight" id="normySummaryBar">
+          <span>Nowa suma planu miesięcznego:</span>
+          <span class="num" id="normyTotalPreview">4 000,00 zł</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Kategoria</th>
+                <th class="num">Obecna norma</th>
+                <th class="num" id="sugAvgHeader">Średnia wydatków</th>
+                <th class="center">Sugestia</th>
+                <th class="num" style="width:130px;">Nowa norma (zł)</th>
+              </tr>
+            </thead>
+            <tbody id="normyInputsList"></tbody>
+          </table>
+        </div>
+        <div>
+          <label class="field-label" for="normyReason">Powód zmiany (opcjonalnie)</label>
+          <input id="normyReason" type="text" placeholder="np. Korekta na podstawie średniej z 6 miesięcy" />
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn" data-close="normyModal">Anuluj</button>
+        <button type="button" id="normySaveBtn" class="btn btn-primary">Zapisz nowe normy</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- FLOATING CALCULATOR -->
+  <div id="calcPopover" class="calc-popover hidden" role="dialog" aria-label="Kalkulator podręczny">
+    <div class="calc-head">
+      <span>🧮 Kalkulator podręczny</span>
+      <button type="button" id="calcCloseBtn" class="btn btn-sm btn-icon" style="padding:2px 6px;">✕</button>
+    </div>
+    <input id="calcExprInput" class="calc-display" type="text" placeholder="np. 3x4,8+5" />
+    <div id="calcResultOut" class="calc-result">= 0,00 zł</div>
+    <div class="calc-grid">
+      <button type="button" class="calc-key" data-ck="C">C</button>
+      <button type="button" class="calc-key" data-ck="(">(</button>
+      <button type="button" class="calc-key" data-ck=")">)</button>
+      <button type="button" class="calc-key op" data-ck="/">÷</button>
+      <button type="button" class="calc-key" data-ck="7">7</button>
+      <button type="button" class="calc-key" data-ck="8">8</button>
+      <button type="button" class="calc-key" data-ck="9">9</button>
+      <button type="button" class="calc-key op" data-ck="*">×</button>
+      <button type="button" class="calc-key" data-ck="4">4</button>
+      <button type="button" class="calc-key" data-ck="5">5</button>
+      <button type="button" class="calc-key" data-ck="6">6</button>
+      <button type="button" class="calc-key op" data-ck="-">−</button>
+      <button type="button" class="calc-key" data-ck="1">1</button>
+      <button type="button" class="calc-key" data-ck="2">2</button>
+      <button type="button" class="calc-key" data-ck="3">3</button>
+      <button type="button" class="calc-key op" data-ck="+">+</button>
+      <button type="button" class="calc-key" data-ck="0">0</button>
+      <button type="button" class="calc-key" data-ck=",">,</button>
+      <button type="button" class="calc-key" data-ck="BS">⌫</button>
+      <button type="button" class="calc-key eq" data-ck="=">=</button>
+    </div>
+    <button type="button" id="calcInsertBtn" class="btn btn-primary" style="width:100%;">Wstaw wynik do pola kwoty</button>
+  </div>
+
+  <div id="toastWrap" class="toast-wrap"></div>
+
+  <script src="/qr.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

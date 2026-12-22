@@ -1,0 +1,2998 @@
+'use strict';
+
+(function () {
+  // --- APP STATE ---
+  let data = null;
+  let activeTab = 'wydatki';
+  let activeMonth = '2026-06';
+  let expFwnFilter = 'all';
+  let expViewMode = 'list';
+  let expMergeDupes = true;
+  let expandedExpGroups = new Set();
+  let expSearch = '';
+  let expCatFilter = '';
+  let expDateFrom = '';
+  let expDateTo = '';
+  let rangeExpensesCache = null;
+  let popoverYear = 2026;
+  let invDeposit = 0;
+  let invMode = 'buy_only';
+  let invWrapperFilter = 'all';
+  let assetModalWrapper = 'standard';
+  let assetModalColor = '#1e3a5f';
+  let editingAssetId = null;
+  let txModalType = 'buy';
+  let periodGranularity = 'months';
+  let sugMonths = 3;
+  let showAllHistory = false;
+  let showAllInvTx = false;
+  let lastSuggestions = null;
+  const SHORT_MONTHS_PL = ['Sty', 'Lut', 'Mar', 'Kwi', 'Maj', 'Cze', 'Lip', 'Sie', 'Wrz', 'Paź', 'Lis', 'Gru'];
+  const FULL_MONTHS_PL = ['Styczeń', 'Luty', 'Marzec', 'Kwiecień', 'Maj', 'Czerwiec', 'Lipiec', 'Sierpień', 'Wrzesień', 'Październik', 'Listopad', 'Grudzień'];
+  let splitContext = { replaceExpenseId: null, existingGroupId: null, csvRowIdx: null, parts: [] };
+  let csvState = { contentBase64: null, rawText: null, preview: null, rows: [] };
+  let xlsxState = { useLocalFile: false, contentBase64: null, preview: null };
+  let lastAmountInput = null;
+
+  // --- SAFE MATH EXPRESSION PARSER (NO eval) ---
+  function evaluateMathExpr(raw) {
+    if (raw === null || raw === undefined) return { error: 'empty' };
+    let s = String(raw).trim()
+      .replace(/zł|PLN|pln/g, '')
+      .replace(/\u00A0|\s+/g, '')
+      .replace(/,/g, '.')
+      .replace(/[xX×]/g, '*')
+      .replace(/÷/g, '/');
+    if (!s) return { error: 'empty' };
+    if (!/^[0-9+\-*/().]+$/.test(s)) return { error: 'Niedozwolony znak' };
+
+    const isExpr = /[+\-*/()]/.test(s.replace(/^-/, ''));
+    let multiplyInfo = null;
+    const mulMatch = s.match(/^(\d+(?:\.\d+)?)\*(\d+(?:\.\d+)?)$/);
+    if (mulMatch) {
+      const a = Number(mulMatch[1]), b = Number(mulMatch[2]);
+      if (Number.isInteger(a) && a >= 2 && a <= 999) {
+        multiplyInfo = { qty: a, unitPrice: Math.round(b * 100) / 100 };
+      } else if (Number.isInteger(b) && b >= 2 && b <= 999) {
+        multiplyInfo = { qty: b, unitPrice: Math.round(a * 100) / 100 };
+      }
+    }
+
+    let pos = 0;
+    const peek = () => s[pos];
+    const parseExpr = () => {
+      let left = parseTerm();
+      while (peek() === '+' || peek() === '-') {
+        const op = s[pos++];
+        const right = parseTerm();
+        left = op === '+' ? left + right : left - right;
+      }
+      return left;
+    };
+    const parseTerm = () => {
+      let left = parseFactor();
+      while (peek() === '*' || peek() === '/') {
+        const op = s[pos++];
+        const right = parseFactor();
+        if (op === '/') {
+          if (right === 0) throw new Error('Dzielenie przez zero');
+          left = left / right;
+        } else {
+          left = left * right;
+        }
+      }
+      return left;
+    };
+    const parseFactor = () => {
+      if (peek() === '+') { pos++; return parseFactor(); }
+      if (peek() === '-') { pos++; return -parseFactor(); }
+      if (peek() === '(') {
+        pos++;
+        const v = parseExpr();
+        if (peek() !== ')') throw new Error('Brakuje nawiasu zamykającego');
+        pos++;
+        return v;
+      }
+      const start = pos;
+      let dotSeen = false;
+      while (pos < s.length && ((s[pos] >= '0' && s[pos] <= '9') || s[pos] === '.')) {
+        if (s[pos] === '.') {
+          if (dotSeen) throw new Error('Niepoprawna liczba');
+          dotSeen = true;
+        }
+        pos++;
+      }
+      if (pos === start) throw new Error('Niepoprawne wyrażenie');
+      const num = parseFloat(s.slice(start, pos));
+      if (!Number.isFinite(num)) throw new Error('Niepoprawna liczba');
+      return num;
+    };
+
+    try {
+      const val = parseExpr();
+      if (pos !== s.length || !Number.isFinite(val)) return { error: 'Niepoprawne wyrażenie' };
+      return { value: Math.round(val * 100) / 100, isExpr, multiplyInfo };
+    } catch (err) {
+      return { error: err.message || 'Niepoprawne wyrażenie' };
+    }
+  }
+
+  function flashSaved(el) {
+    if (!el) return;
+    el.classList.remove('saved-flash');
+    void el.offsetWidth;
+    el.classList.add('saved-flash');
+    setTimeout(() => el.classList.remove('saved-flash'), 900);
+  }
+
+  // --- HELPERS ---
+  const $ = (id) => document.getElementById(id);
+
+  function fmtPln(val) {
+    const num = Number(val || 0);
+    const sign = num < 0 ? '-' : '';
+    const fixed = Math.abs(num).toFixed(2);
+    const [intPart, decPart] = fixed.split('.');
+    const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, '\u00A0');
+    return `${sign}${grouped},${decPart}\u00A0zł`;
+  }
+
+  function fmtPct(val) {
+    return Number(val || 0).toLocaleString('pl-PL', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + '%';
+  }
+
+  function parseNum(str) {
+    const res = evaluateMathExpr(str);
+    return res.error ? NaN : res.value;
+  }
+
+  function esc(str) {
+    return String(str === null || str === undefined ? '' : str)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  function hexRgba(hex, a) {
+    const c = (hex || '#64748b').replace('#', '');
+    if (c.length !== 6) return `rgba(100,116,139,${a})`;
+    const r = parseInt(c.slice(0, 2), 16);
+    const g = parseInt(c.slice(2, 4), 16);
+    const b = parseInt(c.slice(4, 6), 16);
+    return `rgba(${r},${g},${b},${a})`;
+  }
+
+  function pillHtml(name, color) {
+    return `<span class="pill">
+      <span class="pill-dot" style="background:${color || '#64748b'};"></span>
+      <span>${esc(name)}</span>
+    </span>`;
+  }
+
+  function toast(msg, type = 'ok', undoFn = null) {
+    const wrap = $('toastWrap');
+    const el = document.createElement('div');
+    el.className = 'toast' + (type === 'warn' ? ' warn' : type === 'err' ? ' err' : '');
+    const textSpan = document.createElement('span');
+    textSpan.textContent = msg;
+    el.appendChild(textSpan);
+    if (typeof undoFn === 'function') {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'toast-undo';
+      btn.textContent = 'Cofnij';
+      btn.addEventListener('click', async () => {
+        el.remove();
+        try { await undoFn(); } catch (err) { toast(err.message, 'err'); }
+      });
+      el.appendChild(btn);
+    }
+    wrap.appendChild(el);
+    setTimeout(() => {
+      el.style.opacity = '0';
+      el.style.transition = 'opacity 0.2s ease';
+      setTimeout(() => el.remove(), 220);
+    }, undoFn ? 7000 : 3400);
+  }
+
+  async function api(url, opts = {}) {
+    const res = await fetch(url, {
+      headers: { 'Content-Type': 'application/json' },
+      ...opts,
+      body: opts.body && typeof opts.body !== 'string' ? JSON.stringify(opts.body) : opts.body
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json.error || `Błąd serwera (${res.status})`);
+    return json;
+  }
+
+  function buildCatOptions(selectedId = '', includeEmptyLabel = null) {
+    const monthly = data.categories.filter(c => c.group_type === 'monthly');
+    const fwn = data.categories.filter(c => c.group_type === 'fwn');
+    const opt = c => `<option value="${c.id}" ${String(c.id) === String(selectedId) ? 'selected' : ''}>${esc(c.name)}${c.group_type === 'fwn' ? ' (FWN)' : ''}</option>`;
+    return (includeEmptyLabel ? `<option value="">${esc(includeEmptyLabel)}</option>` : '') +
+      `<optgroup label="Budżet miesięczny">${monthly.map(opt).join('')}</optgroup>` +
+      `<optgroup label="FWN — nieregularne (auto-FWN)">${fwn.map(opt).join('')}</optgroup>`;
+  }
+
+  function catById(id) {
+    return data.categories.find(c => Number(c.id) === Number(id));
+  }
+
+  function matchLocalRule(text) {
+    const lower = String(text || '').toLowerCase();
+    for (const r of data.rules) {
+      if (lower.includes(r.keyword.toLowerCase())) return r;
+    }
+    return null;
+  }
+
+  function fmtDatePl(iso) {
+    if (!iso) return '';
+    const m = String(iso).trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (!m) return String(iso);
+    return `${m[3]}/${m[2]}/${m[1]}`;
+  }
+
+  function parseDatePl(str) {
+    if (!str) return null;
+    const s = String(str).trim();
+    if (!s) return null;
+    let y, m, d;
+    let match = s.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/);
+    if (match) {
+      d = Number(match[1]);
+      m = Number(match[2]);
+      y = Number(match[3]);
+    } else if ((match = s.match(/^(\d{4})-(\d{2})-(\d{2})$/))) {
+      y = Number(match[1]);
+      m = Number(match[2]);
+      d = Number(match[3]);
+    } else {
+      return null;
+    }
+    if (y < 1900 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return null;
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return null;
+    return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  }
+
+  function setDatePlInput(idOrEl, iso) {
+    const el = typeof idOrEl === 'string' ? $(idOrEl) : idOrEl;
+    if (!el) return;
+    el.value = iso ? fmtDatePl(iso) : '';
+    const wrap = el.closest('.date-pl-wrap');
+    const native = wrap ? wrap.querySelector('.date-pl-native') : null;
+    if (native) native.value = (iso && /^\d{4}-\d{2}-\d{2}/.test(iso)) ? iso.slice(0, 10) : '';
+  }
+
+  function getDatePlInput(idOrEl) {
+    const el = typeof idOrEl === 'string' ? $(idOrEl) : idOrEl;
+    if (!el) return null;
+    return parseDatePl(el.value);
+  }
+
+  function initDatePlWrappers(root = document) {
+    root.querySelectorAll('.date-pl-wrap').forEach(wrap => {
+      if (wrap.dataset.plInit === '1') return;
+      wrap.dataset.plInit = '1';
+      const txt = wrap.querySelector('.date-pl-input');
+      const btn = wrap.querySelector('.date-pl-cal-btn');
+      const native = wrap.querySelector('.date-pl-native');
+      if (!txt || !native) return;
+
+      if (btn) {
+        btn.addEventListener('click', () => {
+          const iso = parseDatePl(txt.value);
+          if (iso) native.value = iso;
+          try {
+            if (typeof native.showPicker === 'function') native.showPicker();
+            else { native.focus(); native.click(); }
+          } catch (_) {
+            native.focus();
+            native.click();
+          }
+        });
+      }
+
+      native.addEventListener('change', () => {
+        if (!native.value) return;
+        txt.value = fmtDatePl(native.value);
+        txt.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+
+      txt.addEventListener('blur', () => {
+        const raw = txt.value.trim();
+        if (!raw) return;
+        const iso = parseDatePl(raw);
+        if (iso) {
+          txt.value = fmtDatePl(iso);
+          native.value = iso;
+        }
+      });
+    });
+  }
+
+  function currentCalendarMonth() {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  }
+
+  function shiftMonthKey(ym, delta) {
+    const [yStr, mStr] = String(ym || currentCalendarMonth()).split('-');
+    const d = new Date(Date.UTC(Number(yStr), Number(mStr) - 1 + delta, 1));
+    return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+  }
+
+  function wrapperLabel(w) {
+    if (w === 'ike') return 'IKE · 0%';
+    if (w === 'ikze') return 'IKZE · 0%';
+    if (w === 'oki') return 'OKI · przyszłe';
+    return 'Zwykłe';
+  }
+
+  function defaultDateForMonth(month) {
+    const now = new Date();
+    const ymNow = currentCalendarMonth();
+    if (month === ymNow) {
+      return `${month}-${String(now.getDate()).padStart(2, '0')}`;
+    }
+    return `${month}-15`;
+  }
+
+  // --- LOAD DATA ---
+  async function reload() {
+    data = await api(`/api/bootstrap?month=${encodeURIComponent(activeMonth)}&deposit=${encodeURIComponent(invDeposit)}&mode=${encodeURIComponent(invMode)}&wrapper=${encodeURIComponent(invWrapperFilter)}`);
+    activeMonth = data.month;
+    renderAll();
+  }
+
+  // --- RENDER HEADER & STICKY GLOBAL PERIOD BAR ---
+  function renderHeader() {
+    $('badgeExpenses').textContent = data.expenses.length;
+    $('badgeIncomes').textContent = data.incomes.length;
+
+    const lb = data.server.lastBackup;
+    if (lb) {
+      const dt = new Date(lb.at);
+      const t = dt.toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' });
+      $('backupStatusText').textContent = `Baza SQLite · 1 auto-backup + maks. ${data.server.maxDailyBackups || 10} kopii dziennych (${data.server.backupCount || 1}) · ost.: ${t}`;
+    }
+
+    renderGlobalPeriodBar();
+
+    $('demoBanner').classList.toggle('hidden', !data.isDemo);
+
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.tab === activeTab);
+    });
+    document.querySelectorAll('.tab-panel').forEach(panel => {
+      panel.classList.toggle('hidden', panel.id !== `tab-${activeTab}`);
+    });
+  }
+
+  function renderMonthPopover() {
+    const [curYearStr] = activeMonth.split('-');
+    const curYear = Number(curYearStr);
+    const todayYm = currentCalendarMonth();
+    const activity = data.monthActivity || {};
+    const years = Array.from(new Set([...(data.years || []), curYear, popoverYear])).sort((a, b) => b - a);
+
+    $('mpYearLabel').textContent = popoverYear;
+    $('mpYearPills').innerHTML = years.map(y =>
+      `<button type="button" class="year-btn ${y === popoverYear ? 'active' : ''}" data-year="${y}">${y}</button>`
+    ).join('');
+    $('mpYearPills').querySelectorAll('.year-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        popoverYear = Number(btn.dataset.year);
+        renderMonthPopover();
+      });
+    });
+
+    $('mpMonthGrid').innerHTML = SHORT_MONTHS_PL.map((label, idx) => {
+      const mm = String(idx + 1).padStart(2, '0');
+      const ym = `${popoverYear}-${mm}`;
+      const act = activity[ym];
+      const hasData = !!(act && (act.expenses > 0 || act.incomes > 0));
+      const isToday = ym === todayYm;
+      return `<button type="button" class="month-chip ${ym === activeMonth ? 'active' : ''} ${hasData ? 'has-data' : ''} ${isToday ? 'is-today' : ''}" data-ym="${ym}" title="${FULL_MONTHS_PL[idx]} ${popoverYear}${act ? ` (${act.expenses} wyd., ${act.incomes} przych.)` : ''}">${label}</button>`;
+    }).join('');
+    $('mpMonthGrid').querySelectorAll('.month-chip').forEach(btn => {
+      btn.addEventListener('click', () => {
+        activeMonth = btn.dataset.ym;
+        expDateFrom = ''; expDateTo = '';
+        setDatePlInput('expDateFrom', '');
+        setDatePlInput('expDateTo', '');
+        rangeExpensesCache = null;
+        closeMonthPopover();
+        reload();
+      });
+    });
+  }
+
+  function closeMonthPopover() {
+    const pop = $('monthPopover');
+    const trig = $('periodTriggerBtn');
+    if (pop) pop.classList.add('hidden');
+    if (trig) trig.setAttribute('aria-expanded', 'false');
+  }
+
+  function renderGlobalPeriodBar() {
+    const [curYearStr, curMonthStr] = activeMonth.split('-');
+    const curYear = Number(curYearStr);
+    const curMonthNum = Number(curMonthStr);
+    $('activePeriodTitle').textContent = `${FULL_MONTHS_PL[curMonthNum - 1] || curMonthStr} ${curYear}`;
+    popoverYear = curYear;
+
+    const todayBtn = $('periodTodayBtn');
+    if (todayBtn) todayBtn.disabled = activeMonth === currentCalendarMonth();
+
+    const f = data.freshness || {};
+    const fEl = $('freshnessInline');
+    fEl.classList.remove('stale');
+    if (!f.lastExpense) {
+      fEl.textContent = 'Brak wpisów w bazie';
+    } else {
+      const days = f.daysSinceLastExpense;
+      const datePl = fmtDatePl(f.lastExpense.date);
+      if (days !== null && days > 7) {
+        fEl.classList.add('stale');
+        fEl.textContent = `Ostatni wpis: ${datePl} (${days} dni temu — pora zaktualizować)`;
+      } else {
+        fEl.textContent = `Ostatni wpis: ${datePl} · ${f.lastExpense.description}`;
+      }
+    }
+
+    renderMonthPopover();
+  }
+
+  function groupDuplicateExpenses(items) {
+    const map = new Map();
+    const order = [];
+    for (const e of items) {
+      const normName = String(e.description || '').trim().toLowerCase().replace(/\s+/g, ' ');
+      const key = `${e.month}|${normName}|${e.category_id}|${e.is_fwn ? 1 : 0}`;
+      if (!map.has(key)) {
+        map.set(key, {
+          key,
+          items: [],
+          total: 0,
+          latestDate: e.date,
+          earliestDate: e.date,
+          representative: e
+        });
+        order.push(key);
+      }
+      const g = map.get(key);
+      g.items.push(e);
+      g.total = Math.round((g.total + Number(e.amount || 0)) * 100) / 100;
+      if (e.date > g.latestDate) g.latestDate = e.date;
+      if (e.date < g.earliestDate) g.earliestDate = e.date;
+    }
+    return order.map(k => map.get(k));
+  }
+
+  function renderSingleExpenseRowHtml(e, isSubRow = false) {
+    return `
+      <tr class="${isSubRow ? 'exp-sub-row' : ''}">
+        <td style="white-space:nowrap;">
+          <input type="text" class="exp-date-edit" inputmode="numeric" maxlength="10" placeholder="dd/mm/rrrr" data-id="${e.id}" value="${esc(fmtDatePl(e.date))}" title="Kliknij, aby zmienić datę wydatku (dd/mm/rrrr)" />
+        </td>
+        <td>
+          <div class="row-flex" style="flex-wrap:nowrap;gap:4px;">
+            <input type="text" class="exp-desc-edit" data-id="${e.id}" value="${esc(e.description)}" title="Kliknij, aby edytować opis" />
+            ${e.split_group_id ? '<span class="tag tag-split" title="Część podzielonego paragonu">Podzielony</span>' : ''}
+          </div>
+        </td>
+        <td>${pillHtml(e.category_name, e.category_color)}</td>
+        <td class="center">${e.is_fwn ? '<span class="tag tag-fwn">FWN</span>' : '<span class="muted">Bieżący</span>'}</td>
+        <td class="num">
+          <input type="text" inputmode="text" class="exp-amount-edit" data-id="${e.id}" value="${Number(e.amount).toFixed(2).replace('.', ',')}" title="Kliknij, aby zmienić kwotę (obsługuje np. 25+15)" />
+        </td>
+        <td class="num" style="white-space:nowrap;">
+          <button type="button" class="btn btn-sm split-row-btn" data-id="${e.id}" title="Rozbij ten paragon na kilka kategorii">Rozbij</button>
+          <button type="button" class="btn btn-danger-ghost del-exp-btn" data-id="${e.id}" title="Usuń">×</button>
+        </td>
+      </tr>
+    `;
+  }
+
+  // --- RENDER TAB 1: WYDATKI ---
+  function renderWydatki() {
+    const s = data.summary;
+    const qaIso = getDatePlInput('qaDate');
+    if (!qaIso || !qaIso.startsWith(activeMonth)) {
+      setDatePlInput('qaDate', defaultDateForMonth(activeMonth));
+    }
+
+    const prevCatVal = $('qaCategory').value;
+    $('qaCategory').innerHTML = buildCatOptions(prevCatVal || (data.categories.find(c => c.name === 'JEDZENIE')?.id || ''));
+    $('expCatFilter').innerHTML = buildCatOptions(expCatFilter, 'Wszystkie kategorie');
+
+    const grandTotal = s.regularWithInv + s.fwnActualSpent;
+    const regPct = grandTotal > 0 ? Math.round((s.regularWithInv / grandTotal) * 100) : 0;
+    const fwnPct = grandTotal > 0 ? Math.max(0, 100 - regPct) : 0;
+    $('expGrandMonthTag').textContent = s.label;
+    $('expKpiGrandTotal').textContent = fmtPln(grandTotal);
+    $('expGrandRegular').textContent = fmtPln(s.regularWithInv);
+    $('expGrandFwn').textContent = fmtPln(s.fwnActualSpent);
+    $('expGrandCount').textContent = data.expenses.length;
+    $('expGrandBar').innerHTML = grandTotal > 0
+      ? `<div style="width:${regPct}%;background:var(--chart-1);" title="Bieżące: ${fmtPln(s.regularWithInv)} (${regPct}%)"></div>
+         <div style="width:${fwnPct}%;background:var(--chart-3);" title="FWN: ${fmtPln(s.fwnActualSpent)} (${fwnPct}%)"></div>`
+      : '';
+
+    $('expKpiRegular').textContent = fmtPln(s.regularWithInv);
+    $('expKpiRegularSub').textContent = `z planu ${fmtPln(s.planWithoutFwn)}`;
+    $('expKpiFwn').textContent = fmtPln(s.fwnActualSpent);
+
+    const left = s.planWithoutFwn - s.regularWithInv;
+    $('expKpiLeft').textContent = fmtPln(left);
+    $('expKpiLeft').style.color = left < 0 ? 'var(--danger)' : 'var(--success)';
+    $('expKpiLeftSub').textContent = left < 0 ? 'przekroczony plan bieżący' : 'do wykorzystania';
+
+    $('expKpiCount').textContent = data.expenses.length;
+    $('expKpiCountSub').textContent = `razem ${fmtPln(grandTotal)}`;
+
+    document.querySelectorAll('#expFwnSeg button').forEach(b => b.classList.toggle('active', b.dataset.val === expFwnFilter));
+    document.querySelectorAll('#expViewSeg button').forEach(b => b.classList.toggle('active', b.dataset.val === expViewMode));
+    const mergeCb = $('expMergeDupesCheck');
+    if (mergeCb) mergeCb.checked = expMergeDupes;
+
+    const hasRange = !!(expDateFrom || expDateTo);
+    $('expClearRangeBtn').classList.toggle('hidden', !hasRange);
+    const sourceExpenses = hasRange && rangeExpensesCache ? rangeExpensesCache : data.expenses;
+
+    const q = expSearch.trim().toLowerCase();
+    const filtered = sourceExpenses.filter(e => {
+      if (expFwnFilter === 'regular' && e.is_fwn) return false;
+      if (expFwnFilter === 'fwn' && !e.is_fwn) return false;
+      if (expCatFilter && String(e.category_id) !== String(expCatFilter)) return false;
+      if (q && !e.description.toLowerCase().includes(q) && !e.category_name.toLowerCase().includes(q)) return false;
+      return true;
+    });
+
+    const fSum = filtered.reduce((acc, e) => acc + e.amount, 0);
+    const fFwnSum = filtered.filter(e => e.is_fwn).reduce((acc, e) => acc + e.amount, 0);
+    const rangeLabel = hasRange ? `${expDateFrom ? fmtDatePl(expDateFrom) : 'początek'} → ${expDateTo ? fmtDatePl(expDateTo) : 'dziś'}` : s.label;
+    $('expPeriodSummary').innerHTML = `Okres: <strong>${esc(rangeLabel)}</strong> · ${filtered.length} wpisów · Suma: <strong>${fmtPln(fSum)}</strong> (FWN: ${fmtPln(fFwnSum)})`;
+
+    const isEmpty = filtered.length === 0;
+    $('expEmpty').classList.toggle('hidden', !isEmpty);
+    $('expListContainer').classList.toggle('hidden', isEmpty || expViewMode !== 'list');
+    $('expGroupedContainer').classList.toggle('hidden', isEmpty || expViewMode !== 'grouped');
+
+    if (isEmpty) return;
+
+    if (expViewMode === 'list') {
+      const groups = expMergeDupes
+        ? groupDuplicateExpenses(filtered)
+        : filtered.map(e => ({ key: `single_${e.id}`, items: [e], total: e.amount, latestDate: e.date, earliestDate: e.date, representative: e }));
+
+      $('expTableBody').innerHTML = groups.map(g => {
+        if (g.items.length === 1) {
+          return renderSingleExpenseRowHtml(g.items[0], false);
+        }
+        const rep = g.representative;
+        const isOpen = expandedExpGroups.has(g.key);
+        const dateRange = g.earliestDate === g.latestDate
+          ? fmtDatePl(g.latestDate)
+          : `${fmtDatePl(g.earliestDate).slice(0, 5)} – ${fmtDatePl(g.latestDate)}`;
+        const sumRow = `
+          <tr class="exp-sum-row">
+            <td class="muted" style="white-space:nowrap;font-variant-numeric:tabular-nums;">${esc(dateRange)}</td>
+            <td>
+              <div class="row-flex" style="flex-wrap:wrap;gap:6px;">
+                <span>${esc(rep.description)}</span>
+                <button type="button" class="tag-sum exp-toggle-group" data-gkey="${esc(g.key)}" title="Kliknij, aby ${isOpen ? 'zwinąć' : 'rozwinąć'} poszczególne wpisy">${g.items.length}× ${isOpen ? '▴' : '▾'}</button>
+              </div>
+            </td>
+            <td>${pillHtml(rep.category_name, rep.category_color)}</td>
+            <td class="center">${rep.is_fwn ? '<span class="tag tag-fwn">FWN</span>' : '<span class="muted">Bieżący</span>'}</td>
+            <td class="num font-bold">${fmtPln(g.total)}</td>
+            <td class="num" style="white-space:nowrap;">
+              <button type="button" class="btn btn-sm exp-toggle-group" data-gkey="${esc(g.key)}">${isOpen ? 'Zwiń' : 'Rozwiń'}</button>
+            </td>
+          </tr>
+        `;
+        const subRows = isOpen ? g.items.map(item => renderSingleExpenseRowHtml(item, true)).join('') : '';
+        return sumRow + subRows;
+      }).join('');
+    } else {
+      const groups = {};
+      filtered.forEach(e => {
+        const key = `${e.category_name}|${e.is_fwn ? 1 : 0}`;
+        if (!groups[key]) {
+          groups[key] = { name: e.category_name, color: e.category_color, is_fwn: !!e.is_fwn, total: 0, items: [] };
+        }
+        groups[key].total += e.amount;
+        groups[key].items.push(e);
+      });
+      const sorted = Object.values(groups).sort((a, b) => b.total - a.total);
+      $('expGroupedContainer').innerHTML = sorted.map((g, idx) => {
+        const dupGroups = expMergeDupes
+          ? groupDuplicateExpenses(g.items)
+          : g.items.map(e => ({ key: `single_${e.id}`, items: [e], total: e.amount, latestDate: e.date, earliestDate: e.date, representative: e }));
+
+        const rowsHtml = dupGroups.map(dg => {
+          if (dg.items.length === 1) {
+            const e = dg.items[0];
+            return `
+              <tr>
+                <td style="width:128px;"><input type="text" class="exp-date-edit" inputmode="numeric" maxlength="10" placeholder="dd/mm/rrrr" data-id="${e.id}" value="${esc(fmtDatePl(e.date))}" /></td>
+                <td><input type="text" class="exp-desc-edit" data-id="${e.id}" value="${esc(e.description)}" /></td>
+                <td class="num" style="width:120px;"><input type="text" inputmode="text" class="exp-amount-edit" data-id="${e.id}" value="${Number(e.amount).toFixed(2).replace('.', ',')}" /></td>
+                <td class="num" style="width:110px;">
+                  <button type="button" class="btn btn-sm split-row-btn" data-id="${e.id}">Rozbij</button>
+                  <button type="button" class="btn btn-danger-ghost del-exp-btn" data-id="${e.id}">×</button>
+                </td>
+              </tr>
+            `;
+          }
+          const rep = dg.representative;
+          const isOpen = expandedExpGroups.has(dg.key);
+          const dateRange = dg.earliestDate === dg.latestDate
+            ? fmtDatePl(dg.latestDate)
+            : `${fmtDatePl(dg.earliestDate).slice(0, 5)} – ${fmtDatePl(dg.latestDate)}`;
+          const sumRow = `
+            <tr class="exp-sum-row">
+              <td class="muted" style="width:128px;font-variant-numeric:tabular-nums;">${esc(dateRange)}</td>
+              <td>
+                <div class="row-flex" style="gap:6px;">
+                  <span>${esc(rep.description)}</span>
+                  <button type="button" class="tag-sum exp-toggle-group" data-gkey="${esc(dg.key)}">${dg.items.length}× ${isOpen ? '▴' : '▾'}</button>
+                </div>
+              </td>
+              <td class="num font-bold" style="width:120px;">${fmtPln(dg.total)}</td>
+              <td class="num" style="width:110px;"><button type="button" class="btn btn-sm exp-toggle-group" data-gkey="${esc(dg.key)}">${isOpen ? 'Zwiń' : 'Rozwiń'}</button></td>
+            </tr>
+          `;
+          const subRows = isOpen ? dg.items.map(e => `
+            <tr class="exp-sub-row">
+              <td style="width:128px;"><input type="text" class="exp-date-edit" inputmode="numeric" maxlength="10" placeholder="dd/mm/rrrr" data-id="${e.id}" value="${esc(fmtDatePl(e.date))}" /></td>
+              <td><input type="text" class="exp-desc-edit" data-id="${e.id}" value="${esc(e.description)}" /></td>
+              <td class="num" style="width:120px;"><input type="text" inputmode="text" class="exp-amount-edit" data-id="${e.id}" value="${Number(e.amount).toFixed(2).replace('.', ',')}" /></td>
+              <td class="num" style="width:110px;">
+                <button type="button" class="btn btn-sm split-row-btn" data-id="${e.id}">Rozbij</button>
+                <button type="button" class="btn btn-danger-ghost del-exp-btn" data-id="${e.id}">×</button>
+              </td>
+            </tr>
+          `).join('') : '';
+          return sumRow + subRows;
+        }).join('');
+
+        return `
+          <details class="cat-group" ${idx < 3 ? 'open' : ''}>
+            <summary>
+              <div class="row-flex">
+                ${pillHtml(g.name, g.color)}
+                ${g.is_fwn ? '<span class="tag tag-fwn">FWN</span>' : ''}
+                <span class="muted" style="font-weight:500;font-size:12px;">(${g.items.length} ${g.items.length === 1 ? 'wpis' : 'wpisów'})</span>
+              </div>
+              <span class="num font-bold">${fmtPln(g.total)}</span>
+            </summary>
+            <div class="table-wrap">
+              <table>
+                <tbody>${rowsHtml}</tbody>
+              </table>
+            </div>
+          </details>
+        `;
+      }).join('');
+    }
+
+    document.querySelectorAll('.exp-toggle-group').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.gkey;
+        if (expandedExpGroups.has(key)) expandedExpGroups.delete(key);
+        else expandedExpGroups.add(key);
+        renderWydatki();
+      });
+    });
+
+    document.querySelectorAll('.exp-amount-edit').forEach(inp => {
+      inp.addEventListener('change', async () => {
+        const res = evaluateMathExpr(inp.value);
+        if (res.error || res.value <= 0) return toast('Podaj poprawną kwotę lub wyrażenie (np. 25+15).', 'err');
+        try {
+          await api(`/api/expenses/${inp.dataset.id}`, { method: 'PUT', body: { amount: res.value } });
+          flashSaved(inp);
+          toast(`Zaktualizowano kwotę: ${fmtPln(res.value)}.`);
+          if (expDateFrom || expDateTo) await loadRangeExpenses();
+          await reload();
+        } catch (err) { toast(err.message, 'err'); }
+      });
+    });
+
+    document.querySelectorAll('.exp-desc-edit').forEach(inp => {
+      inp.addEventListener('change', async () => {
+        const val = inp.value.trim();
+        if (!val) return toast('Opis nie może być pusty.', 'err');
+        try {
+          await api(`/api/expenses/${inp.dataset.id}`, { method: 'PUT', body: { description: val } });
+          flashSaved(inp);
+          await reload();
+        } catch (err) { toast(err.message, 'err'); }
+      });
+    });
+
+    document.querySelectorAll('.exp-date-edit').forEach(inp => {
+      inp.addEventListener('change', async () => {
+        const iso = parseDatePl(inp.value);
+        if (!iso) return toast('Wpisz poprawną datę w formacie dd/mm/rrrr (np. 20/12/2026).', 'err');
+        try {
+          await api(`/api/expenses/${inp.dataset.id}`, { method: 'PUT', body: { date: iso } });
+          inp.value = fmtDatePl(iso);
+          flashSaved(inp);
+          toast(`Zmieniono datę na ${fmtDatePl(iso)}.`);
+          if (expDateFrom || expDateTo) await loadRangeExpenses();
+          await reload();
+        } catch (err) { toast(err.message, 'err'); }
+      });
+    });
+
+    document.querySelectorAll('.del-exp-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const exp = data.expenses.find(e => Number(e.id) === Number(btn.dataset.id));
+        try {
+          await api(`/api/expenses/${btn.dataset.id}`, { method: 'DELETE' });
+          toast(
+            exp ? `Usunięto: ${exp.description}` : 'Usunięto wydatek.',
+            'warn',
+            exp ? async () => {
+              await api('/api/expenses', {
+                method: 'POST',
+                body: {
+                  month: exp.month,
+                  date: exp.date,
+                  description: exp.description,
+                  amount: exp.amount,
+                  category_id: exp.category_id,
+                  is_fwn: !!exp.is_fwn
+                }
+              });
+              toast('Przywrócono wydatek.');
+              await reload();
+            } : null
+          );
+          await reload();
+        } catch (err) { toast(err.message, 'err'); }
+      });
+    });
+
+    document.querySelectorAll('.split-row-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const exp = data.expenses.find(e => Number(e.id) === Number(btn.dataset.id));
+        if (exp) openSplitFromExpense(exp);
+      });
+    });
+  }
+
+  // --- RENDER TAB 2: BUDŻET & FWN ---
+  function renderBudzet() {
+    const s = data.summary;
+    $('bKpiPlan').textContent = fmtPln(s.totalMonthlyPlan);
+    $('bKpiSpent').textContent = fmtPln(s.totalExpensesWithFwnReserve);
+    $('bKpiIncome').textContent = fmtPln(s.incomeTotal);
+    $('bKpiDiff').textContent = (s.diff >= 0 ? '+' : '') + fmtPln(s.diff);
+    $('bKpiDiff').style.color = s.diff >= 0 ? 'var(--success)' : 'var(--danger)';
+    $('bKpiDiffSub').textContent = `Stopa oszczędności: ${fmtPct(s.savingsRatePct)}`;
+
+    // Income Flow Bar
+    const incDenom = Math.max(s.incomeTotal, s.regularNoInv + s.fwnDepositTotal + s.totalInvestRecommended, 1);
+    const livingPct = Math.round((s.regularNoInv / incDenom) * 100);
+    const fwnPctBar = Math.round((s.fwnDepositTotal / incDenom) * 100);
+    const invPctBar = Math.max(0, 100 - livingPct - fwnPctBar);
+    $('bInvestRateBadge').textContent = `Inwestowanie: ${fmtPct(s.investRatePct)}`;
+    $('bSavingsRateBadge').textContent = `Łącznie z FWN: ${fmtPct(s.savingsRatePct)} (${fmtPln(s.savingsTotal)})`;
+    $('bFlowBar').innerHTML = `
+      <div style="width:${livingPct}%;background:var(--chart-4);" title="Wydatki bieżące: ${fmtPln(s.regularNoInv)} (${livingPct}%)"></div>
+      <div style="width:${fwnPctBar}%;background:var(--chart-3);" title="FWN: ${fmtPln(s.fwnDepositTotal)} (${fwnPctBar}%)"></div>
+      <div style="width:${invPctBar}%;background:var(--chart-1);" title="Inwestycje: ${fmtPln(s.totalInvestRecommended)} (${invPctBar}%)"></div>
+    `;
+    $('bFlowLegend').innerHTML = `
+      <span class="legend-item"><span class="pill-dot" style="background:var(--chart-4);"></span> Wydatki bieżące: <strong>${fmtPln(s.regularNoInv)}</strong> (${livingPct}%)</span>
+      <span class="legend-item"><span class="pill-dot" style="background:var(--chart-3);"></span> FWN: <strong>${fmtPln(s.fwnDepositTotal)}</strong> (${fwnPctBar}%)</span>
+      <span class="legend-item"><span class="pill-dot" style="background:var(--chart-1);"></span> Inwestycje: <strong>${fmtPln(s.totalInvestRecommended)}</strong> (${invPctBar}%)</span>
+    `;
+
+    $('budgetMonthBadge').textContent = s.label;
+
+    const rowsHtml = s.planRows.map(pr => {
+      const pct = pr.pct;
+      const fillW = Math.min(100, Math.max(0, pct));
+      const color = pct > 100 ? 'var(--danger)' : pct >= 80 ? 'var(--warning)' : 'var(--success)';
+      return `
+        <tr>
+          <td>${pillHtml(pr.name, pr.color)}</td>
+          <td class="num muted">${fmtPln(pr.plan)}</td>
+          <td class="num font-bold">${fmtPln(pr.spent)}</td>
+          <td class="num" style="color:${pr.remaining < 0 ? 'var(--danger)' : 'var(--text)'};">${fmtPln(pr.remaining)}</td>
+          <td>
+            <div class="progress-row">
+              <div class="progress-track"><div class="progress-fill" style="width:${fillW}%;background:${color};"></div></div>
+              <span class="muted num" style="min-width:34px;font-size:11.5px;">${pct}%</span>
+            </div>
+          </td>
+        </tr>
+      `;
+    });
+
+    rowsHtml.push(`
+      <tr style="background:var(--surface-alt);">
+        <td>${pillHtml('FWN (odpis miesięczny)', '#f59e0b')}</td>
+        <td class="num muted">${fmtPln(s.fwnPlanMonthly)}</td>
+        <td class="num font-bold">${fmtPln(s.fwnPlanMonthly)}</td>
+        <td class="num muted">0,00 zł</td>
+        <td>
+          <div class="progress-row">
+            <div class="progress-track"><div class="progress-fill" style="width:100%;background:var(--chart-3);"></div></div>
+            <span class="muted num" style="min-width:34px;font-size:11.5px;">100%</span>
+          </div>
+        </td>
+      </tr>
+    `);
+    $('budgetTableBody').innerHTML = rowsHtml.join('');
+
+    const totLeft = s.totalMonthlyPlan - s.totalExpensesWithFwnReserve;
+    const totPct = s.totalMonthlyPlan > 0 ? Math.round((s.totalExpensesWithFwnReserve / s.totalMonthlyPlan) * 100) : 0;
+    $('budgetTableFoot').innerHTML = `
+      <tr>
+        <td>PLAN MIESIĘCZNY</td>
+        <td class="num">${fmtPln(s.totalMonthlyPlan)}</td>
+        <td class="num">${fmtPln(s.totalExpensesWithFwnReserve)}</td>
+        <td class="num" style="color:${totLeft < 0 ? 'var(--danger)' : 'var(--success)'};">${fmtPln(totLeft)}</td>
+        <td class="num">${totPct}%</td>
+      </tr>
+    `;
+
+    $('msStartBal').value = s.settings.start_balance.toFixed(2).replace('.', ',');
+    $('msPrevFwn').value = s.settings.prev_fwn_balance.toFixed(2).replace('.', ',');
+    $('msFwnPlan').value = s.settings.fwn_plan_monthly.toFixed(2).replace('.', ',');
+    $('bSplitPctInput').value = s.surplusFwnPct;
+    $('bSplitInvPct').textContent = 100 - s.surplusFwnPct;
+
+    $('bIncome').textContent = '+' + fmtPln(s.incomeTotal);
+    $('bRegNoInv').textContent = '−' + fmtPln(s.regularNoInv);
+    $('bInvFixed').textContent = '−' + fmtPln(s.plannedInvSpent);
+    $('bDiff').textContent = (s.diff >= 0 ? '+' : '') + fmtPln(s.diff);
+    $('bDiff').style.color = s.diff >= 0 ? 'var(--success)' : 'var(--danger)';
+
+    document.querySelectorAll('#splitPresets .preset-chip').forEach(ch => {
+      ch.classList.toggle('active', Number(ch.dataset.fwn) === Number(s.surplusFwnPct));
+    });
+
+    $('bSurplusFwn').textContent = fmtPln(s.surplusFwn);
+    $('bSurplusInv').textContent = fmtPln(s.surplusInv);
+
+    $('bFwnActual').textContent = '−' + fmtPln(s.fwnActualSpent);
+    const fwnCount = s.fwnBreakdown.reduce((acc, b) => acc + b.count, 0);
+    $('fwnCountTag').textContent = `${fwnCount} ${fwnCount === 1 ? 'wydatek' : 'wydatków'}`;
+    $('bFwnSaldo').textContent = fmtPln(s.fwnSaldoAfterSpend);
+    $('bFwnPlanAdd').textContent = '+' + fmtPln(s.fwnPlanMonthly);
+    $('bFwnSurplusAdd').textContent = '+' + fmtPln(s.surplusFwn);
+    $('bFwnNext').textContent = fmtPln(s.fwnNextMonth);
+
+    // End of month transfers table
+    $('txFwnAmount').textContent = fmtPln(s.fwnDepositTotal);
+    $('txFwnHint').textContent = `Plan ${fmtPln(s.fwnPlanMonthly)} + nadwyżka ${fmtPln(s.surplusFwn)}` +
+      (s.fwnActualSpent > 0 ? ` (netto po wydatkach FWN z ROR: ${fmtPln(s.fwnTransferNetIfPaidFromRor)})` : '');
+    $('txFwnCheck').checked = !!s.settings.fwn_transfer_done;
+    $('txFwnRow').classList.toggle('row-done', !!s.settings.fwn_transfer_done);
+    $('txFwnBookBtn').disabled = !!s.settings.fwn_transfer_done;
+
+    $('txInvAmount').textContent = fmtPln(s.totalInvestRecommended);
+    $('txInvHint').textContent = `Stała kwota (${fmtPln(s.invPlanMonthly)}) + nadwyżka (${fmtPln(s.surplusInv)})`;
+    $('txInvCheck').checked = !!s.settings.invest_transfer_done;
+    $('txInvRow').classList.toggle('row-done', !!s.settings.invest_transfer_done);
+
+    // FWN breakdown (clean plain list inside Rachunek FWN)
+    const fwnList = $('fwnSubList');
+    if (!s.fwnBreakdown.length) {
+      fwnList.innerHTML = '';
+      fwnList.classList.add('hidden');
+    } else {
+      fwnList.classList.remove('hidden');
+      fwnList.innerHTML = s.fwnBreakdown.map(b => `
+        <div class="ledger-fwn-item">
+          <span>${esc(b.name)} (${b.count})</span>
+          <span class="num">${fmtPln(b.total)}</span>
+        </div>
+      `).join('');
+    }
+
+    renderBudgetTrendChart();
+    renderPlanHistoryTable();
+    loadPeriodSummary();
+  }
+
+  async function loadPeriodSummary() {
+    const year = activeMonth.slice(0, 4);
+    try {
+      const res = await api(`/api/period-summary?granularity=${encodeURIComponent(periodGranularity)}&year=${encodeURIComponent(year)}`);
+      renderPeriodSummaryTable(res);
+    } catch (_) {}
+  }
+
+  function renderPeriodSummaryTable(res) {
+    document.querySelectorAll('#periodGranSeg button').forEach(b => b.classList.toggle('active', b.dataset.val === periodGranularity));
+    const tbl = $('periodSummaryTable');
+    if (!res || !res.columns || !res.columns.length) {
+      tbl.innerHTML = '<tbody><tr><td class="empty-state">Brak danych do zestawienia.</td></tr></tbody>';
+      return;
+    }
+    const cols = res.columns;
+    const thead = `<thead><tr><th>Kategoria</th>` +
+      cols.map(c => `<th class="num ${c.month ? 'clickable-col' : ''}" ${c.month ? `data-goto-month="${c.month}" title="Przejdź do ${esc(c.month)}"` : ''}>${esc(c.label)}</th>`).join('') +
+      `<th class="num">Średnia</th></tr></thead>`;
+
+    const avgOf = (vals) => vals.length ? vals.reduce((s, v) => s + v, 0) / vals.length : 0;
+    const catRows = res.categories.map(cat => {
+      const vals = cols.map(c => c.byCat[cat.id] || 0);
+      return `<tr><td>${pillHtml(cat.name, cat.color)}</td>` +
+        vals.map(v => `<td class="num ${v === 0 ? 'muted' : ''}">${v > 0 ? fmtPln(v) : '—'}</td>`).join('') +
+        `<td class="num muted">${fmtPln(avgOf(vals))}</td></tr>`;
+    }).join('');
+
+    const regRow = `<tr class="ledger-subtotal"><td><strong>Wydatki bieżące</strong></td>` +
+      cols.map(c => `<td class="num"><strong>${fmtPln(c.regularTotal)}</strong></td>`).join('') +
+      `<td class="num"><strong>${fmtPln(avgOf(cols.map(c => c.regularTotal)))}</strong></td></tr>`;
+
+    const fwnRow = `<tr><td>Wydatki z FWN</td>` +
+      cols.map(c => `<td class="num">${fmtPln(c.fwnSpent)}</td>`).join('') +
+      `<td class="num muted">${fmtPln(avgOf(cols.map(c => c.fwnSpent)))}</td></tr>`;
+
+    const incRow = `<tr><td>Przychody</td>` +
+      cols.map(c => `<td class="num text-success"><strong>${c.incomeTotal > 0 ? fmtPln(c.incomeTotal) : '—'}</strong></td>`).join('') +
+      `<td class="num text-success">${fmtPln(avgOf(cols.map(c => c.incomeTotal)))}</td></tr>`;
+
+    const diffRow = `<tr class="ledger-total"><td>Bilans (Przychód − Wyd.)</td>` +
+      cols.map(c => `<td class="num" style="color:${c.diff >= 0 ? 'var(--success)' : 'var(--danger)'};">${c.diff >= 0 ? '+' : ''}${fmtPln(c.diff)}</td>`).join('') +
+      `<td class="num">${fmtPln(avgOf(cols.map(c => c.diff)))}</td></tr>`;
+
+    tbl.innerHTML = `${thead}<tbody>${catRows}${regRow}${fwnRow}${incRow}${diffRow}</tbody>`;
+    tbl.querySelectorAll('[data-goto-month]').forEach(th => {
+      th.addEventListener('click', () => { activeMonth = th.dataset.gotoMonth; reload(); });
+    });
+  }
+
+  function renderBudgetTrendChart() {
+    const box = $('budgetTrendChart');
+    const items = data.monthlyTrend || [];
+    if (!items.length) {
+      box.innerHTML = '<div class="empty-state">Brak danych do narysowania trendu.</div>';
+      return;
+    }
+    const W = 540, H = 220, padL = 52, padR = 18, padT = 18, padB = 34;
+    const maxV = Math.max(...items.flatMap(i => [i.planTotal, i.regularSpent + i.fwnSpent])) * 1.15 || 1000;
+    const yAt = v => padT + (1 - v / maxV) * (H - padT - padB);
+    const slotW = (W - padL - padR) / items.length;
+    const barW = Math.min(34, Math.max(14, slotW * 0.28));
+
+    const grid = [0, 0.25, 0.5, 0.75, 1].map(t => {
+      const y = padT + t * (H - padT - padB);
+      const val = maxV * (1 - t);
+      return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="var(--border-subtle)" stroke-dasharray="3,3"/>
+              <text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--text-muted)" font-size="11">${(val / 1000).toFixed(1)}k</text>`;
+    }).join('');
+
+    const bars = items.map((it, i) => {
+      const cx = padL + i * slotW + slotW / 2;
+      const xPlan = cx - barW - 2;
+      const xSpent = cx + 2;
+      const yPlan = yAt(it.planTotal);
+      const hPlan = (H - padB) - yPlan;
+      const yReg = yAt(it.regularSpent);
+      const hReg = (H - padB) - yReg;
+      const yFwnTop = yAt(it.regularSpent + it.fwnSpent);
+      const hFwn = Math.max(0, yReg - yFwnTop);
+
+      return `
+        <rect x="${xPlan.toFixed(1)}" y="${yPlan.toFixed(1)}" width="${barW}" height="${Math.max(0, hPlan).toFixed(1)}" rx="3" fill="var(--border-subtle)" stroke="var(--text-muted)" stroke-width="1">
+          <title>${esc(it.label)} — Plan: ${fmtPln(it.planTotal)}</title>
+        </rect>
+        <rect x="${xSpent.toFixed(1)}" y="${yReg.toFixed(1)}" width="${barW}" height="${Math.max(0, hReg).toFixed(1)}" rx="3" fill="var(--chart-1)">
+          <title>${esc(it.label)} — Bieżące: ${fmtPln(it.regularSpent)}</title>
+        </rect>
+        ${hFwn > 0 ? `<rect x="${xSpent.toFixed(1)}" y="${yFwnTop.toFixed(1)}" width="${barW}" height="${hFwn.toFixed(1)}" rx="3" fill="var(--chart-3)"><title>${esc(it.label)} — FWN: ${fmtPln(it.fwnSpent)}</title></rect>` : ''}
+        <text x="${cx.toFixed(1)}" y="${H - 10}" text-anchor="middle" fill="var(--text-muted)" font-size="11">${esc(it.month.slice(2))}</text>
+      `;
+    }).join('');
+
+    box.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${grid}${bars}</svg>`;
+  }
+
+  function renderPlanHistoryTable() {
+    const allRows = data.planHistory || [];
+    const btn = $('toggleAllHistoryBtn');
+    const body = $('planHistoryBody');
+    if (!allRows.length) {
+      btn.classList.add('hidden');
+      body.innerHTML = '<tr><td colspan="5" class="center muted" style="padding:18px;">Brak zapisanych zmian norm.</td></tr>';
+      return;
+    }
+    const visible = showAllHistory ? allRows : allRows.slice(0, 8);
+    btn.classList.toggle('hidden', allRows.length <= 8);
+    btn.textContent = showAllHistory ? 'Pokaż mniej' : `Pokaż wszystkie (${allRows.length})`;
+
+    body.innerHTML = visible.map(h => {
+      const delta = Number(h.new_plan) - Number(h.old_plan);
+      const isBase = Number(h.old_plan) === 0 && h.category_name === 'PLAN MIESIĘCZNY';
+      const deltaHtml = isBase
+        ? `<span class="tag tag-muted">Start</span>`
+        : `<span style="color:${delta > 0 ? 'var(--warning)' : 'var(--success)'};font-weight:700;">${delta > 0 ? '+' : ''}${fmtPln(delta)}</span>`;
+      return `
+        <tr>
+          <td class="muted" style="white-space:nowrap;">${esc(h.effective_month)}</td>
+          <td><strong>${esc(h.category_name)}</strong></td>
+          <td class="num">${isBase ? fmtPln(h.new_plan) : `${fmtPln(h.old_plan)} → ${deltaHtml}`}</td>
+          <td class="num font-bold">${fmtPln(h.total_plan_after)}</td>
+          <td class="muted" style="font-size:12px;">${esc(h.reason || '—')}</td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  async function loadBudgetSuggestions(months) {
+    sugMonths = months;
+    document.querySelectorAll('#sugMonthsSeg button').forEach(b => b.classList.toggle('active', Number(b.dataset.m) === sugMonths));
+    const res = await api(`/api/budget-suggestions?months=${sugMonths}`);
+    lastSuggestions = res;
+    $('sugAvgHeader').textContent = res.monthsAnalyzed ? `Średnia (${res.monthsAnalyzed} mies.)` : 'Średnia wydatków';
+
+    const list = $('normyInputsList');
+    list.innerHTML = res.suggestions.map(s => {
+      const sugBadge = s.status === 'raise'
+        ? `<span class="tag tag-fwn">↑ ${fmtPln(s.suggested_plan)}</span>`
+        : s.status === 'lower'
+          ? `<span class="tag tag-ok">↓ ${fmtPln(s.suggested_plan)}</span>`
+          : `<span class="tag tag-muted">OK</span>`;
+      const inputAttr = s.is_fwn ? 'class="inline-edit" id="normyFwnInp"' : `class="inline-edit normy-cat-inp" data-id="${s.category_id}"`;
+      return `
+        <tr>
+          <td>${pillHtml(s.name, s.color)}</td>
+          <td class="num muted">${fmtPln(s.current_plan)}</td>
+          <td class="num">${fmtPln(s.avg_spent)}</td>
+          <td class="center">${sugBadge}</td>
+          <td class="num"><input type="text" ${inputAttr} data-suggested="${s.suggested_plan}" style="width:112px;" value="${Number(s.current_plan).toFixed(2).replace('.', ',')}" /></td>
+        </tr>
+      `;
+    }).join('');
+
+    const updatePreview = () => {
+      let sum = 0;
+      document.querySelectorAll('.normy-cat-inp').forEach(inp => { sum += (parseNum(inp.value) || 0); });
+      const fwnEl = $('normyFwnInp');
+      if (fwnEl) sum += (parseNum(fwnEl.value) || 0);
+      const oldSum = data.summary.totalMonthlyPlan;
+      const diff = Math.round((sum - oldSum) * 100) / 100;
+      const diffTxt = Math.abs(diff) > 0.005 ? ` (${diff > 0 ? '+' : ''}${fmtPln(diff)})` : ' (bez zmian)';
+      $('normyTotalPreview').textContent = `${fmtPln(oldSum)} → ${fmtPln(sum)}${diffTxt}`;
+    };
+    list.querySelectorAll('input').forEach(inp => inp.addEventListener('input', updatePreview));
+    updatePreview();
+  }
+
+  async function openNormyModal() {
+    $('normyReason').value = '';
+    $('normyModal').classList.remove('hidden');
+    await loadBudgetSuggestions(sugMonths);
+  }
+
+  // --- RENDER TAB 3: INWESTYCJE (myFund.pl + Finansowa Forteca) ---
+  function renderInwestycje() {
+    const inv = data.investments;
+    const m = inv.metrics;
+    const p = inv.periods;
+    const valClass = (v) => (v === null || v === undefined || Math.abs(Number(v)) < 0.005 ? 'val-zero' : Number(v) > 0 ? 'val-pos' : 'val-neg');
+    const fmtSignPct = (v) => v === null || v === undefined ? '—' : `${Math.abs(v) < 0.005 ? '' : v > 0 ? '+' : ''}${fmtPct(v)}`;
+    const fmtSignPln = (v) => `${Math.abs(v) < 0.005 ? '' : v > 0 ? '+' : ''}${fmtPln(v)}`;
+
+    const kpis = [
+      { title: 'Zwrot strategii (TWR)', val: fmtSignPct(m.twrPct), cls: valClass(m.twrPct), sub: 'niezależny od momentów wpłat', tip: 'Time-Weighted Return — stopa zwrotu ważona czasem' },
+      { title: 'Zwrot roczny (XIRR)', val: fmtSignPct(m.xirrPct), cls: valClass(m.xirrPct), sub: 'z uwzględnieniem dat wpłat', tip: 'Money-Weighted Return — roczna stopa zwrotu ważona kapitałem' },
+      { title: 'Zwrot realny', val: fmtSignPct(m.realReturnPct), cls: valClass(m.realReturnPct), sub: `po inflacji CPI ${m.cpiAnnual.toFixed(1).replace('.', ',')}%`, tip: 'Stopa zwrotu skorygowana o przyjętą inflację roczną' },
+      { title: 'Zysk (ost. mies.)', val: p.monthly.hasData ? fmtSignPln(p.monthly.profit_pln) : '—', cls: p.monthly.hasData ? valClass(p.monthly.profit_pln) : 'val-zero', sub: p.quarterly.hasData ? `kwart.: ${fmtSignPln(p.quarterly.profit_pln)}` : 'wymaga min. 2 snapshotów', tip: 'Zmiana wartości portfela po odjęciu nowych wpłat' },
+      { title: 'Zysk łącznie', val: fmtSignPln(inv.totals.return_pln), cls: valClass(inv.totals.return_pln), sub: `netto: ${fmtPln(inv.totals.return_net_pln)} (IKE/IKZE/OKI 0%)`, tip: 'Różnica między aktualną wartością a wkładem od początku' }
+    ];
+    $('invPeriodKpis').innerHTML = kpis.map(k => `
+      <div class="kpi-cell" title="${esc(k.tip)}">
+        <div class="kpi-label">${esc(k.title)}</div>
+        <div class="kpi-val ${k.cls}">${esc(k.val)}</div>
+        <div class="kpi-sub">${esc(k.sub)}</div>
+      </div>
+    `).join('');
+
+    document.querySelectorAll('#invWrapperSeg button').forEach(b => b.classList.toggle('active', b.dataset.val === invWrapperFilter));
+    document.querySelectorAll('#invModeSeg button').forEach(b => b.classList.toggle('active', b.dataset.val === invMode));
+    $('invCpiInput').value = String(inv.settings.cpi_annual).replace('.', ',');
+    $('invBandInput').value = String(inv.settings.rebalance_band_pp).replace('.', ',');
+
+    const contextHints = {
+      all: 'Widok: wszystkie konta — limity IKE, IKZE i planowany próg OKI prezentowane są łącznie.',
+      standard: 'Widok: konto zwykłe (podatek Belki 19% od zysku). Limity poniżej dotyczą kont ulgowych.',
+      ike: 'Widok: IKE — podświetlono Twój roczny limit IKE; pozostałe karty są informacyjne.',
+      ikze: 'Widok: IKZE — podświetlono Twój roczny limit IKZE; pozostałe karty są informacyjne.',
+      oki: 'Widok: OKI (przyszłe) — podświetlono planowany próg 100 000 zł; pozostałe limity są informacyjne.'
+    };
+    const hintEl = $('invContextHint');
+    if (hintEl) hintEl.textContent = contextHints[invWrapperFilter] || '';
+
+    // IKE / IKZE / OKI Annual Limits (3-row structured cards linked to active account filter)
+    const lim = inv.limits;
+    const limitCards = [
+      { keyId: 'ike', key: `IKE (${lim.year})`, badge: '<span class="tag tag-ok">0% Belki</span>', data: lim.ike, color: 'var(--success)', desc: 'Limit rocznych wpłat. Brak podatku Belki po spełnieniu warunków wypłaty.' },
+      { keyId: 'ikze', key: `IKZE (${lim.year})`, badge: '<span class="tag tag-ok">PIT + 0%</span>', data: lim.ikze, color: 'var(--primary)', desc: 'Limit rocznych wpłat. Odliczenie od podatku PIT oraz 0% Belki przy rebalancingu.' }
+    ];
+    if (lim.oki) {
+      limitCards.push({
+        keyId: 'oki',
+        key: 'OKI (próg)',
+        badge: '<span class="tag tag-future">Przyszłe</span>',
+        data: lim.oki,
+        color: 'var(--primary)',
+        desc: `Planowane zwolnienie z podatku Belki dla środków do ${fmtPln(lim.oki.limit)}.`
+      });
+    }
+    $('invLimitsGrid').innerHTML = limitCards.map(l => {
+      const isActive = invWrapperFilter === l.keyId;
+      const isDimmed = invWrapperFilter !== 'all' && invWrapperFilter !== 'standard' && !isActive;
+      return `
+        <div class="limit-card ${isActive ? 'is-active' : isDimmed ? 'is-dimmed' : ''}">
+          <div class="limit-head">
+            <span class="row-flex" style="gap:6px;"><strong>${esc(l.key)}</strong>${l.badge}</span>
+            <span class="row-flex" style="gap:5px;">
+              ${isActive ? '<span class="tag tag-split">Aktywne</span>' : ''}
+              <span class="tag tag-muted">${fmtPct(l.data.pct)}</span>
+            </span>
+          </div>
+          <div class="limit-nums">
+            <span class="limit-used">${fmtPln(l.data.used)}</span>
+            <span class="limit-max">z ${fmtPln(l.data.limit)}</span>
+          </div>
+          <div class="progress-track"><div class="progress-fill" style="width:${l.data.pct}%;background:${l.color};"></div></div>
+          <div class="limit-desc">${esc(l.desc)}</div>
+        </div>
+      `;
+    }).join('');
+
+    const sumW = inv.totals.target_weight;
+    const warn = $('invWeightWarn');
+    warn.classList.toggle('hidden', inv.assets.length === 0 || Math.abs(sumW - 100) < 0.05);
+    warn.textContent = `Suma wag: ${fmtPct(sumW)} (cel 100%)`;
+
+    const bandAlert = $('invBandAlert');
+    bandAlert.classList.toggle('hidden', m.outsideBandCount === 0);
+    bandAlert.textContent = `Poza korytarzem ±${inv.settings.rebalance_band_pp} p.p.: ${m.outsideBandCount} akt.`;
+
+    if (inv.assets.length === 0) {
+      $('invTableBody').innerHTML = `
+        <tr>
+          <td colspan="11">
+            <div class="inv-empty-cta">
+              <strong>${invWrapperFilter === 'all' ? 'Brak klas aktywów w portfelu' : `Brak klas aktywów na koncie „${esc(wrapperLabel(invWrapperFilter))}”`}</strong>
+              <p>Dodaj pierwszą pozycję na tym koncie lub przełącz filtr na „Wszystkie”, aby zobaczyć cały portfel.</p>
+              <button type="button" id="invEmptyAddAssetBtn" class="btn btn-sm btn-primary">+ Dodaj klasę aktywów</button>
+            </div>
+          </td>
+        </tr>
+      `;
+      const emptyBtn = $('invEmptyAddAssetBtn');
+      if (emptyBtn) emptyBtn.addEventListener('click', () => openAssetModal(null));
+    } else {
+      $('invTableBody').innerHTML = inv.assets.map(a => {
+        const actClass = a.action === 'KUP' ? 'tag-ok' : a.action === 'SPRZEDAJ' ? 'tag-bad' : 'tag-muted';
+        const retCls = valClass(a.return_pln);
+        const trCls = valClass(a.trade_amount);
+        const devSign = a.weight_deviation > 0.05 ? '+' : '';
+        return `
+          <tr data-asset-id="${a.id}">
+            <td>
+              <div class="inv-asset-cell">
+                <div class="row-flex" style="gap:6px;flex-wrap:nowrap;">
+                  <span class="pill-dot" style="background:${a.color || '#3b82f6'};"></span>
+                  <span class="inv-asset-name">${esc(a.name)}</span>
+                </div>
+                <div class="wrapper-row">
+                  <span class="wrapper-badge ${a.account_wrapper}">${wrapperLabel(a.account_wrapper)}</span>
+                  <button type="button" class="btn-link-xs edit-asset-btn" data-id="${a.id}">Edytuj</button>
+                  <button type="button" class="btn-link-xs add-on-other-acc-btn" data-id="${a.id}" title="Dodaj tę samą klasę aktywów na innym koncie (np. IKE, IKZE lub OKI)">+ Inne konto</button>
+                </div>
+              </div>
+            </td>
+            <td class="num"><input type="text" class="inline-edit inv-field" data-field="contributed_total" value="${a.contributed_total.toFixed(2).replace('.', ',')}" /></td>
+            <td class="num"><input type="text" class="inline-edit inv-field" data-field="contributed_quarter" value="${a.contributed_quarter.toFixed(2).replace('.', ',')}" /></td>
+            <td class="num"><input type="text" class="inline-edit inv-field" data-field="current_value" value="${a.current_value.toFixed(2).replace('.', ',')}" /></td>
+            <td class="num font-bold">${fmtPln(a.value_after)}</td>
+            <td class="num ${retCls}" style="line-height:1.25;">
+              <strong>${a.contributed_total > 0 ? fmtSignPct(a.return_pct) : '—'}</strong><br/>
+              <span style="font-size:11px;">${fmtSignPln(a.return_pln)}</span>
+            </td>
+            <td class="num">${fmtPct(a.weight_after)}</td>
+            <td class="num"><input type="text" class="inline-edit inv-field" data-field="target_weight" value="${a.target_weight.toFixed(1).replace('.', ',')}" /></td>
+            <td class="num ${a.outside_band ? 'band-alert' : 'muted'}" title="${a.outside_band ? 'Poza korytarzem rebalancingu!' : 'W normie'}">
+              ${Math.abs(a.weight_deviation) < 0.05 ? '0,0' : `${devSign}${a.weight_deviation.toFixed(1).replace('.', ',')}`}${a.outside_band ? ' !' : ''}
+            </td>
+            <td class="num" style="line-height:1.35;">
+              <span class="font-bold ${trCls}">${Math.abs(a.trade_amount) < 0.005 ? '0,00\u00A0zł' : fmtSignPln(a.trade_amount)}</span><br/>
+              <span class="tag ${actClass}" style="margin-top:2px;">${a.action}</span>
+              <button type="button" class="btn btn-sm quick-buy-btn" data-id="${a.id}" data-amt="${a.trade_amount > 0.5 ? a.trade_amount.toFixed(2) : ''}" style="padding:1px 6px;font-size:11px;margin-top:3px;">+ Kup</button>
+            </td>
+            <td class="center"><button type="button" class="btn btn-danger-ghost del-asset-btn" data-id="${a.id}" title="Usuń klasę aktywów" aria-label="Usuń klasę aktywów" style="padding:3px 6px;">×</button></td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    const t = inv.totals;
+    $('invTableFoot').innerHTML = `
+      <tr>
+        <td>RAZEM</td>
+        <td class="num">${fmtPln(t.contributed_total)}</td>
+        <td class="num">${fmtPln(t.contributed_quarter)}</td>
+        <td class="num">${fmtPln(t.current_value)}</td>
+        <td class="num">${fmtPln(t.value_after)}</td>
+        <td class="num ${valClass(t.return_pln)}">${t.contributed_total > 0 ? fmtSignPct(t.return_pct) : '—'}</td>
+        <td class="num">${t.current_value > 0 || inv.deposit > 0 ? '100,0%' : '—'}</td>
+        <td class="num">${fmtPct(t.target_weight)}</td>
+        <td class="num muted">—</td>
+        <td class="num ${t.total_trades_buy > 0.005 ? 'val-pos' : 'val-zero'}">${t.total_trades_buy > 0.005 ? '+' : ''}${fmtPln(t.total_trades_buy)}</td>
+        <td></td>
+      </tr>
+    `;
+
+    // Inline save on change
+    document.querySelectorAll('.inv-field').forEach(inp => {
+      inp.addEventListener('change', async () => {
+        const id = inp.closest('tr').dataset.assetId;
+        const val = parseNum(inp.value);
+        if (Number.isNaN(val) || val < 0) return toast('Podaj poprawną liczbę lub wyrażenie.', 'err');
+        try {
+          await api(`/api/investments/assets/${id}`, { method: 'PUT', body: { [inp.dataset.field]: val } });
+          flashSaved(inp);
+          toast('Zapisano zmianę.');
+          await reload();
+        } catch (err) { toast(err.message, 'err'); }
+      });
+    });
+
+    document.querySelectorAll('.edit-asset-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const asset = data.investments.assets.find(a => Number(a.id) === Number(btn.dataset.id));
+        if (asset) openAssetModal(asset);
+      });
+    });
+
+    document.querySelectorAll('.add-on-other-acc-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const asset = data.investments.assets.find(a => Number(a.id) === Number(btn.dataset.id));
+        if (!asset) return;
+        const used = new Set(
+          (data.investments.allAssets || [])
+            .filter(x => x.name.trim().toLowerCase() === asset.name.trim().toLowerCase())
+            .map(x => x.account_wrapper || 'standard')
+        );
+        const freeWrapper = ['standard', 'ike', 'ikze', 'oki'].find(w => !used.has(w)) || 'oki';
+        openAssetModal(null, { prefillName: asset.name, prefillColor: asset.color, prefillWrapper: freeWrapper });
+      });
+    });
+
+    // Multi-account combined asset class summary card
+    const clsCard = $('invClassSummaryCard');
+    const clsBody = $('invClassSummaryBody');
+    if (clsCard && clsBody) {
+      const showSummary = invWrapperFilter === 'all' && inv.hasMultiAccountClasses && (inv.assetClassSummary || []).length > 0;
+      clsCard.classList.toggle('hidden', !showSummary);
+      if (showSummary) {
+        clsBody.innerHTML = inv.assetClassSummary.map(g => `
+          <tr>
+            <td>${pillHtml(g.name, g.color)}</td>
+            <td>
+              <div class="row-flex" style="gap:4px;">
+                ${g.accounts.map(w => `<span class="wrapper-badge ${w}">${wrapperLabel(w)}</span>`).join('')}
+              </div>
+            </td>
+            <td class="num muted">${fmtPln(g.contributed_total)}</td>
+            <td class="num font-bold">${fmtPln(g.current_value)}</td>
+            <td class="num">${fmtPct(g.current_weight_pct)}</td>
+            <td class="num">${fmtPct(g.target_weight)}</td>
+          </tr>
+        `).join('');
+      }
+    }
+
+    document.querySelectorAll('.del-asset-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        if (!confirm('Usunąć tę klasę aktywów?')) return;
+        await api(`/api/investments/assets/${btn.dataset.id}`, { method: 'DELETE' });
+        await reload();
+      });
+    });
+
+    document.querySelectorAll('.quick-buy-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        openInvTxModal({ assetId: Number(btn.dataset.id), type: 'buy', amount: btn.dataset.amt || '' });
+      });
+    });
+
+    // Transaction log (collapsible clean table with empty-state CTA)
+    const txLabels = { buy: 'Kupno', sell: 'Sprzedaż', dividend: 'Dywidenda', interest: 'Odsetki' };
+    const allTx = inv.transactions || [];
+    $('invTxCountBadge').textContent = allTx.length;
+    const txToggleBtn = $('toggleAllInvTxBtn');
+    txToggleBtn.classList.toggle('hidden', allTx.length <= 8);
+    txToggleBtn.textContent = showAllInvTx ? 'Pokaż mniej' : `Pokaż wszystkie (${allTx.length})`;
+    const hasTx = allTx.length > 0;
+    $('invTxTableWrap').classList.toggle('hidden', !hasTx);
+    $('invTxEmptyCta').classList.toggle('hidden', hasTx);
+
+    if (hasTx) {
+      const visibleTx = showAllInvTx ? allTx : allTx.slice(0, 8);
+      $('invTxBody').innerHTML = visibleTx.map(tx => `
+        <tr>
+          <td class="muted">${esc(fmtDatePl(tx.date))}</td>
+          <td><strong>${esc(tx.asset_name)}</strong></td>
+          <td><span class="tag ${tx.tx_type === 'sell' ? 'tag-bad' : 'tag-ok'}">${txLabels[tx.tx_type] || tx.tx_type}</span></td>
+          <td class="muted">${wrapperLabel(tx.wrapper)}</td>
+          <td class="num font-bold">${fmtPln(tx.amount)}</td>
+          <td class="muted">${esc(tx.note || '—')}</td>
+          <td class="num"><button type="button" class="btn btn-danger-ghost del-invtx-btn" data-id="${tx.id}" title="Usuń operację" aria-label="Usuń operację">×</button></td>
+        </tr>
+      `).join('');
+
+      document.querySelectorAll('.del-invtx-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          if (!confirm('Czy na pewno usunąć tę operację z dziennika?')) return;
+          await api(`/api/investments/transactions/${btn.dataset.id}`, { method: 'DELETE' });
+          toast('Usunięto operację z dziennika.');
+          await reload();
+        });
+      });
+    }
+
+    // Snapshots table
+    const snaps = [...inv.snapshots].reverse();
+    $('invSnapCountBadge').textContent = snaps.length;
+    const fmtSnapMonth = (ym) => {
+      if (!/^\d{4}-\d{2}$/.test(ym || '')) return ym;
+      const [y, mo] = ym.split('-');
+      return `${SHORT_MONTHS_PL[Number(mo) - 1] || mo} ${y}`;
+    };
+    $('snapTableBody').innerHTML = snaps.length ? snaps.map(sn => `
+      <tr>
+        <td><strong>${esc(fmtSnapMonth(sn.month))}</strong></td>
+        <td class="num">${fmtPln(sn.total_value)}</td>
+        <td class="num muted">${fmtPln(sn.total_contributed)}</td>
+        <td class="num ${valClass(sn.month_profit)}">${fmtSignPln(sn.month_profit)}</td>
+        <td class="num"><button type="button" class="btn btn-danger-ghost del-snap-btn" data-id="${sn.id}" data-label="${esc(fmtSnapMonth(sn.month))}" title="Usuń snapshot za ${esc(fmtSnapMonth(sn.month))}" aria-label="Usuń snapshot za ${esc(fmtSnapMonth(sn.month))}">Usuń</button></td>
+      </tr>
+    `).join('') : `<tr><td colspan="5" class="center muted" style="padding:20px;">Brak zapisanych snapshotów. Kliknij <strong>„Zapisz stan miesiąca”</strong> powyżej, aby rozpocząć historię portfela.</td></tr>`;
+
+    document.querySelectorAll('.del-snap-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        if (!confirm(`Usunąć zapisany snapshot za ${btn.dataset.label}?`)) return;
+        await api(`/api/investments/snapshots/${btn.dataset.id}`, { method: 'DELETE' });
+        toast(`Usunięto snapshot za ${btn.dataset.label}.`);
+        await reload();
+      });
+    });
+
+    renderInvChart(inv.snapshots);
+  }
+
+  function renderInvChart(snaps) {
+    const box = $('invChartBox');
+    if (!snaps || snaps.length < 2) {
+      box.innerHTML = '<div class="empty-state">Dodaj co najmniej 2 miesięczne snapshoty, aby zobaczyć wykres wzrostu portfela.</div>';
+      return;
+    }
+    const W = 760, H = 250, padL = 66, padR = 24, padT = 22, padB = 44;
+    const allVals = snaps.flatMap(s => [s.total_value, s.total_contributed]);
+    const minV = Math.max(0, Math.min(...allVals) * 0.9);
+    const maxV = Math.max(...allVals) * 1.06 || 100;
+    const xAt = i => padL + (i / (snaps.length - 1)) * (W - padL - padR);
+    const yAt = v => padT + (1 - (v - minV) / (maxV - minV || 1)) * (H - padT - padB);
+    const fmtAxis = v => v >= 1000 ? `${(v / 1000).toFixed(1).replace('.', ',')} tys.` : `${Math.round(v)} zł`;
+    const fmtX = ym => {
+      if (!/^\d{4}-\d{2}$/.test(ym || '')) return ym;
+      const [y, mo] = ym.split('-');
+      return `${SHORT_MONTHS_PL[Number(mo) - 1] || mo} ${y.slice(2)}`;
+    };
+
+    const valPts = snaps.map((s, i) => `${xAt(i).toFixed(1)},${yAt(s.total_value).toFixed(1)}`).join(' ');
+    const conPts = snaps.map((s, i) => `${xAt(i).toFixed(1)},${yAt(s.total_contributed).toFixed(1)}`).join(' ');
+    const baseLineY = H - padB;
+    const areaPts = `${xAt(0).toFixed(1)},${baseLineY.toFixed(1)} ${valPts} ${xAt(snaps.length - 1).toFixed(1)},${baseLineY.toFixed(1)}`;
+
+    const gridLines = [0, 0.25, 0.5, 0.75, 1].map(t => {
+      const y = padT + t * (H - padT - padB);
+      const val = maxV - t * (maxV - minV);
+      const stroke = t === 1 ? 'var(--border)' : 'var(--border-subtle)';
+      const dash = t === 1 ? '' : 'stroke-dasharray="3,3"';
+      return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="${stroke}" ${dash}/>
+              <text x="${padL - 10}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--text-muted)" font-size="11">${fmtAxis(val)}</text>`;
+    }).join('');
+
+    const step = snaps.length > 10 ? Math.ceil(snaps.length / 8) : 1;
+    const labels = snaps.map((s, i) => {
+      if (i !== 0 && i !== snaps.length - 1 && i % step !== 0) return '';
+      return `<text x="${xAt(i).toFixed(1)}" y="${H - 14}" text-anchor="middle" fill="var(--text-muted)" font-size="11">${esc(fmtX(s.month))}</text>`;
+    }).join('');
+
+    const dots = snaps.map((s, i) =>
+      `<circle cx="${xAt(i).toFixed(1)}" cy="${yAt(s.total_value).toFixed(1)}" r="4" fill="var(--chart-1)" stroke="var(--surface)" stroke-width="1.5"><title>${esc(fmtX(s.month))}: wartość ${fmtPln(s.total_value)} · wkład ${fmtPln(s.total_contributed)}</title></circle>`
+    ).join('');
+
+    box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Wykres wartości portfela względem wkładu własnego">
+      ${gridLines}
+      <polygon points="${areaPts}" fill="var(--chart-1)" fill-opacity="0.08"/>
+      <polyline points="${conPts}" fill="none" stroke="var(--text-muted)" stroke-width="2" stroke-dasharray="5,4"/>
+      <polyline points="${valPts}" fill="none" stroke="var(--chart-1)" stroke-width="2.5"/>
+      ${dots}
+      ${labels}
+    </svg>`;
+  }
+
+  // --- RENDER TAB 4: PRZYCHODY ---
+  function renderPrzychody() {
+    const incIso = getDatePlInput('incDate');
+    if (!incIso || !incIso.startsWith(activeMonth)) {
+      setDatePlInput('incDate', defaultDateForMonth(activeMonth));
+    }
+    const incs = data.incomes;
+    $('incEmpty').classList.toggle('hidden', incs.length > 0);
+    $('incTotalCell').textContent = fmtPln(data.summary.incomeTotal);
+    $('incTableBody').innerHTML = incs.map(i => `
+      <tr>
+        <td class="muted" style="width:120px;">${esc(fmtDatePl(i.date))}</td>
+        <td><strong>${esc(i.source)}</strong></td>
+        <td class="num font-bold text-success">${fmtPln(i.amount)}</td>
+        <td class="num"><button type="button" class="btn btn-danger-ghost del-inc-btn" data-id="${i.id}">🗑</button></td>
+      </tr>
+    `).join('');
+
+    document.querySelectorAll('.del-inc-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const inc = data.incomes.find(i => Number(i.id) === Number(btn.dataset.id));
+        await api(`/api/incomes/${btn.dataset.id}`, { method: 'DELETE' });
+        toast(
+          inc ? `Usunięto przychód: ${inc.source}` : 'Usunięto przychód.',
+          'warn',
+          inc ? async () => {
+            await api('/api/incomes', {
+              method: 'POST',
+              body: { month: inc.month, date: inc.date, source: inc.source, amount: inc.amount }
+            });
+            toast('Przywrócono przychód.');
+            await reload();
+          } : null
+        );
+        await reload();
+      });
+    });
+  }
+
+  // --- RENDER TAB 5: STAN KONTA (Finansowa Forteca) ---
+  function renderKonto() {
+    const accs = data.accounts;
+    const f = data.fortress;
+    const totalInterestNet = accs.filter(a => !a.is_liability).reduce((s, a) => s + a.annual_interest_net, 0);
+
+    $('fortNetWorth').textContent = fmtPln(f.netWorth);
+    $('fortNetWorth').style.color = f.netWorth >= 0 ? 'var(--text)' : 'var(--danger)';
+    $('fortAssetsSub').textContent = `Aktywa: ${fmtPln(f.totalAssets)} · Długi: ${fmtPln(f.totalLiabilities)}`;
+
+    const cushPct = Math.min(100, Math.max(0, (f.cushionMonths / f.cushionTargetMonths) * 100));
+    $('fortCushionMonths').textContent = `${f.cushionMonths.toFixed(1).replace('.', ',')} / ${f.cushionTargetMonths} mies.`;
+    $('fortCushionBar').style.width = `${cushPct}%`;
+    $('fortCushionBar').style.background = cushPct >= 100 ? 'var(--success)' : cushPct >= 50 ? 'var(--warning)' : 'var(--danger)';
+    $('fortCushionSub').textContent = `Poduszka: ${fmtPln(f.cushionBalance)} · śr. koszty: ${fmtPln(f.avgMonthlyCoreExpenses)}`;
+
+    $('fortInterestNet').textContent = fmtPln(totalInterestNet);
+    $('fortInterestSub').textContent = `~${fmtPln(totalInterestNet / 12)} / mies.`;
+
+    if (f.expiringPromos && f.expiringPromos.length) {
+      $('fortPromoStatus').textContent = `${f.expiringPromos.length} do sprawdzenia`;
+      $('fortPromoStatus').style.color = 'var(--warning)';
+      $('fortPromoSub').textContent = f.expiringPromos.map(p => `${p.name} (${fmtDatePl(p.promo_end_date)})`).join(', ');
+    } else {
+      $('fortPromoStatus').textContent = 'Brak alertów';
+      $('fortPromoStatus').style.color = 'var(--success)';
+      $('fortPromoSub').textContent = 'wszystkie promocje aktualne';
+    }
+
+    $('accountsGrid').innerHTML = accs.map(a => `
+      <div class="card card-pad space-y" data-acc-id="${a.id}" style="${a.is_liability ? 'border-color:var(--danger);' : ''}">
+        <div class="row-flex" style="justify-content:space-between;">
+          <div class="row-flex">
+            <span class="pill-dot" style="background:${a.is_liability ? 'var(--danger)' : (a.color || '#3b82f6')};"></span>
+            <strong style="font-size:13px;">${esc(a.name)}</strong>
+            ${a.is_liability ? '<span class="tag tag-bad">Dług</span>' : ''}
+          </div>
+          <button type="button" class="btn btn-danger-ghost del-acc-btn" data-id="${a.id}" style="padding:2px 5px;" title="Usuń">×</button>
+        </div>
+        <div class="grid grid-2" style="gap:8px;">
+          <div>
+            <label class="field-label">Saldo (zł)</label>
+            <input type="text" class="acc-field" data-field="balance" value="${a.balance.toFixed(2).replace('.', ',')}" />
+          </div>
+          <div>
+            <label class="field-label">Oproc. % / rok</label>
+            <input type="text" class="acc-field" data-field="annual_rate" value="${a.annual_rate.toFixed(2).replace('.', ',')}" />
+          </div>
+        </div>
+        ${!a.is_liability ? `
+        <div>
+          <label class="field-label">Koniec promocji (opcjonalnie)</label>
+          <input type="text" inputmode="numeric" maxlength="10" placeholder="dd/mm/rrrr" class="acc-date-field" data-field="promo_end_date" value="${esc(fmtDatePl(a.promo_end_date || ''))}" style="min-height:30px;padding:3px 6px;font-size:12px;font-variant-numeric:tabular-nums;" />
+        </div>` : ''}
+        <div class="muted" style="font-size:11.5px;">
+          ${a.is_liability ? 'Zobowiązanie odejmowane od Wartości Netto' : (a.annual_rate > 0 ? `Odsetki netto: <strong>${fmtPln(a.annual_interest_net)}/rok</strong>` : esc(a.note || 'Konto nieoprocentowane'))}
+        </div>
+      </div>
+    `).join('');
+
+    document.querySelectorAll('.acc-field').forEach(inp => {
+      inp.addEventListener('change', async () => {
+        const id = inp.closest('[data-acc-id]').dataset.accId;
+        const val = parseNum(inp.value);
+        if (Number.isNaN(val) || val < 0) return toast('Podaj poprawną kwotę/procent.', 'err');
+        await api(`/api/accounts/${id}`, { method: 'PUT', body: { [inp.dataset.field]: val } });
+        flashSaved(inp);
+        await reload();
+      });
+    });
+    document.querySelectorAll('.acc-date-field').forEach(inp => {
+      inp.addEventListener('change', async () => {
+        const id = inp.closest('[data-acc-id]').dataset.accId;
+        const raw = inp.value.trim();
+        let iso = '';
+        if (raw) {
+          iso = parseDatePl(raw);
+          if (!iso) return toast('Wpisz poprawną datę w formacie dd/mm/rrrr lub zostaw pole puste.', 'err');
+          inp.value = fmtDatePl(iso);
+        }
+        await api(`/api/accounts/${id}`, { method: 'PUT', body: { promo_end_date: iso } });
+        toast(iso ? `Zapisano datę końca promocji: ${fmtDatePl(iso)}.` : 'Wyczyszczono datę końca promocji.');
+        await reload();
+      });
+    });
+    document.querySelectorAll('.del-acc-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        if (!confirm('Usunąć tę pozycję?')) return;
+        await api(`/api/accounts/${btn.dataset.id}`, { method: 'DELETE' });
+        await reload();
+      });
+    });
+
+    const assetAccs = accs.filter(a => !a.is_liability);
+    const totalAccs = assetAccs.reduce((s, a) => s + a.balance, 0);
+    const portfolioVal = data.investments.totals.current_value;
+    const grandTotal = totalAccs + portfolioVal;
+
+    $('accountsInterestSummary').textContent = `Szacowane odsetki z lokat / kont oszczędnościowych (netto -19%): ${fmtPln(totalInterestNet)} / rok`;
+    $('netWorthTotal').textContent = fmtPln(grandTotal);
+
+    const segments = [
+      ...assetAccs.map(a => ({ name: a.name, val: Math.max(0, a.balance), color: a.color || '#38bdf8' })),
+      { name: 'Portfel inwestycyjny', val: Math.max(0, portfolioVal), color: '#1e3a5f' }
+    ];
+    const barDenom = segments.reduce((s, x) => s + x.val, 0) || 1;
+    $('netWorthBar').innerHTML = segments.map(s => `<div style="width:${(s.val / barDenom) * 100}%;background:${s.color};" title="${esc(s.name)}: ${fmtPln(s.val)}"></div>`).join('');
+    $('netWorthLegend').innerHTML = segments.map(s =>
+      `<span class="legend-item"><span class="pill-dot" style="background:${s.color};"></span><span class="muted">${esc(s.name)}:</span><strong>${fmtPct((s.val / barDenom) * 100)}</strong></span>`
+    ).join('');
+
+    $('recExpected').textContent = fmtPln(data.summary.expectedRorBalance);
+    updateReconcile();
+    renderFboFeed();
+  }
+
+  function renderFboFeed() {
+    const feed = data.fboFeed || { items: [], updatedAt: null };
+    const updEl = $('fboLastUpdated');
+    const listEl = $('fboFeedList');
+    if (!updEl || !listEl) return;
+
+    if (feed.updatedAt) {
+      const dt = new Date(feed.updatedAt);
+      updEl.textContent = `Odświeżono: ${dt.toLocaleString('pl-PL', { dateStyle: 'short', timeStyle: 'short' })}`;
+    } else {
+      updEl.textContent = 'Nie odświeżano';
+    }
+
+    if (!feed.items || !feed.items.length) {
+      listEl.innerHTML = `<div class="empty-state" style="padding:16px;">Kliknij <strong>„Odśwież wpisy z marciniwuc.com”</strong>, aby pobrać najnowsze artykuły i rankingi.</div>`;
+      return;
+    }
+
+    listEl.innerHTML = feed.items.map(it => `
+      <a class="fbo-item" href="${esc(it.link)}" target="_blank" rel="noopener noreferrer">
+        <div class="fbo-item-top">
+          <span class="fbo-item-title">${esc(it.title)}</span>
+          <span class="fbo-item-meta">${esc(/^\d{4}-\d{2}-\d{2}/.test(it.date || '') ? fmtDatePl(it.date) : (it.date || ''))}${it.category ? ` · ${esc(it.category)}` : ''}</span>
+        </div>
+        ${it.summary ? `<div class="fbo-item-desc">${esc(it.summary)}</div>` : ''}
+      </a>
+    `).join('');
+  }
+
+  // --- INTUITIVE MODALS: ASSET, INV TX, ACCOUNT ---
+  const WRAPPER_DESCRIPTIONS = {
+    standard: 'Konto zwykłe: od zysków naliczany jest podatek Belki (19%). Możesz mieć to samo aktywo osobno na IKE, IKZE lub OKI.',
+    ike: 'IKE: 0% podatku Belki przy sprzedaży/rebalancingu (limit roczny). Nie zmienia istniejących transakcji sprzed zmiany.',
+    ikze: 'IKZE: ulga w PIT przy wpłacie + 0% podatku Belki przy rebalancingu (limit roczny).',
+    oki: 'OKI (Osobiste Konto Inwestycyjne — przyszłe/planowane): zwolnienie z podatku Belki do planowanego progu 100 000 zł.'
+  };
+
+  function updateAssetWrapperDesc() {
+    const el = $('assetWrapperDesc');
+    if (el) el.textContent = WRAPPER_DESCRIPTIONS[assetModalWrapper] || '';
+  }
+
+  function updateAssetExistingAccountsHint() {
+    const el = $('assetExistingAccountsHint');
+    if (!el || !data) return;
+    const name = $('assetName').value.trim().toLowerCase();
+    if (!name) { el.classList.add('hidden'); el.textContent = ''; return; }
+    const existing = (data.investments.allAssets || []).filter(
+      a => a.name.trim().toLowerCase() === name && Number(a.id) !== Number(editingAssetId)
+    );
+    if (!existing.length) {
+      el.classList.add('hidden');
+      el.textContent = '';
+      return;
+    }
+    el.textContent = `To aktywo jest już na: ${existing.map(a => wrapperLabel(a.account_wrapper || 'standard')).join(', ')}.`;
+    el.classList.remove('hidden');
+  }
+
+  function updateAssetWeightHint() {
+    const all = (data.investments.allAssets || data.investments.assets || []).filter(a => Number(a.id) !== Number(editingAssetId));
+    const curSum = all.reduce((s, a) => s + Number(a.target_weight || 0), 0);
+    const added = parseNum($('assetWeight').value) || 0;
+    const total = Math.round((curSum + added) * 10) / 10;
+    const rem = Math.round((100 - total) * 10) / 10;
+    const hint = $('assetWeightHint');
+    if (rem === 0) hint.textContent = `Suma pozostałych wag: ${fmtPct(curSum)}. Po zapisie: idealnie 100,0%.`;
+    else if (rem > 0) hint.textContent = `Suma pozostałych wag: ${fmtPct(curSum)}. Po zapisie: ${fmtPct(total)} (zostanie ${fmtPct(rem)} do rozdzielenia).`;
+    else hint.textContent = `Uwaga: suma wag przekroczy 100% (wyniesie ${fmtPct(total)}). Możesz potem skorygować wagi innych klas w tabeli.`;
+  }
+
+  function openAssetModal(editAsset = null, opts = {}) {
+    editingAssetId = editAsset ? editAsset.id : null;
+    $('assetModalTitle').textContent = editAsset ? `Edytuj klasę: ${editAsset.name}` : 'Nowa klasa aktywów';
+    $('assetSaveBtn').textContent = editAsset ? 'Zapisz zmiany' : 'Dodaj klasę aktywów';
+
+    assetModalWrapper = editAsset
+      ? (editAsset.account_wrapper || 'standard')
+      : (opts.prefillWrapper || (invWrapperFilter !== 'all' ? invWrapperFilter : 'standard'));
+    assetModalColor = editAsset ? (editAsset.color || '#1e3a5f') : (opts.prefillColor || '#1e3a5f');
+    $('assetName').value = editAsset ? editAsset.name : (opts.prefillName || '');
+    const all = data.investments.allAssets || [];
+    const curSum = all.reduce((s, a) => s + Number(a.target_weight || 0), 0);
+    const sug = Math.max(0, Math.round((100 - curSum) * 10) / 10);
+    $('assetWeight').value = editAsset ? String(editAsset.target_weight).replace('.', ',') : (sug > 0 ? String(sug).replace('.', ',') : (opts.prefillName ? '0' : '10'));
+    $('assetContrib').value = editAsset ? String(editAsset.contributed_total).replace('.', ',') : '0';
+    $('assetValue').value = editAsset ? String(editAsset.current_value).replace('.', ',') : '';
+    document.querySelectorAll('#assetWrapperSeg button').forEach(b => b.classList.toggle('active', b.dataset.val === assetModalWrapper));
+    document.querySelectorAll('#assetColors .color-swatch').forEach(b => b.classList.toggle('active', b.dataset.color === assetModalColor));
+    updateAssetWrapperDesc();
+    updateAssetExistingAccountsHint();
+    updateAssetWeightHint();
+    $('assetModal').classList.remove('hidden');
+    $('assetName').focus();
+  }
+
+  function updateTxModalEffect() {
+    const all = data.investments.allAssets || [];
+    const asset = all.find(a => Number(a.id) === Number($('txModalAsset').value));
+    const res = evaluateMathExpr($('txModalAmount').value);
+    const prev = $('txModalExprPreview');
+    const eff = $('txModalEffectHint');
+
+    if (!$('txModalAmount').value.trim()) {
+      prev.textContent = ''; prev.classList.remove('err');
+    } else if (res.error) {
+      prev.textContent = res.error; prev.classList.add('err');
+    } else if (res.isExpr) {
+      prev.textContent = `= ${fmtPln(res.value)}`; prev.classList.remove('err');
+    } else {
+      prev.textContent = ''; prev.classList.remove('err');
+    }
+
+    if (!asset) {
+      eff.textContent = 'Najpierw dodaj klasę aktywów przyciskiem „+ Nowa klasa”.';
+      return;
+    }
+    const amt = !res.error ? res.value : 0;
+    const wLabel = wrapperLabel(asset.account_wrapper);
+    const limitNote = (txModalType === 'buy' && (asset.account_wrapper === 'ike' || asset.account_wrapper === 'ikze'))
+      ? ` oraz doliczy do rocznego limitu ${wLabel}`
+      : (txModalType === 'buy' && asset.account_wrapper === 'oki')
+        ? ' (konto przyszłe OKI — liczone względem progu 100 000 zł)'
+        : '';
+    if (txModalType === 'buy') eff.textContent = `Kupno ${fmtPln(amt)} w „${asset.name}” zwiększy wkład od początku, wkład kwartalny i wartość bieżącą${limitNote}.`;
+    else if (txModalType === 'sell') eff.textContent = `Sprzedaż ${fmtPln(amt)} z „${asset.name}” zmniejszy wartość bieżącą i proporcjonalnie wkład.`;
+    else if (txModalType === 'dividend') eff.textContent = `Dywidenda ${fmtPln(amt)} zwiększy wartość bieżącą „${asset.name}” bez powiększania Twojego wkładu.`;
+    else eff.textContent = `Odsetki ${fmtPln(amt)} zwiększą wartość bieżącą „${asset.name}” bez powiększania Twojego wkładu.`;
+  }
+
+  function openInvTxModal({ assetId = null, type = 'buy', amount = '' } = {}) {
+    const all = data.investments.allAssets || [];
+    txModalType = type;
+    document.querySelectorAll('#txModalTypeSeg button').forEach(b => b.classList.toggle('active', b.dataset.val === txModalType));
+    $('txModalAsset').innerHTML = all.length
+      ? all.map(a => `<option value="${a.id}">${esc(a.name)} (${wrapperLabel(a.account_wrapper)})</option>`).join('')
+      : `<option value="">— brak klas aktywów —</option>`;
+    if (assetId && all.some(a => Number(a.id) === Number(assetId))) {
+      $('txModalAsset').value = String(assetId);
+    }
+    $('txModalAmount').value = amount ? String(amount).replace('.', ',') : '';
+    if (!getDatePlInput('txModalDate')) setDatePlInput('txModalDate', new Date().toISOString().slice(0, 10));
+    $('txModalNote').value = '';
+    $('txModalSaveBtn').disabled = all.length === 0;
+    updateTxModalEffect();
+    $('invTxModal').classList.remove('hidden');
+    $('txModalAmount').focus();
+  }
+
+  function openAccountModal(defaultType = 'savings') {
+    $('accModalType').value = defaultType;
+    $('accountModalTitle').textContent = defaultType === 'liability' ? 'Dodaj zobowiązanie (kredyt / rata)' : 'Dodaj konto lub lokatę';
+    $('accModalPromoWrap').classList.toggle('hidden', defaultType === 'liability');
+    $('accModalName').value = '';
+    $('accModalBalance').value = '0';
+    $('accModalRate').value = '0';
+    setDatePlInput('accModalPromo', '');
+    $('accountModal').classList.remove('hidden');
+    $('accModalName').focus();
+  }
+
+  function updateReconcile() {
+    const val = parseNum($('recActual').value);
+    const out = $('recResult');
+    if (Number.isNaN(val)) {
+      out.textContent = 'Wpisz saldo z banku';
+      out.style.color = 'var(--text-muted)';
+      return;
+    }
+    const diff = val - data.summary.expectedRorBalance;
+    if (Math.abs(diff) < 0.01) {
+      out.textContent = '0,00 zł — wszystko się zgadza!';
+      out.style.color = 'var(--success)';
+    } else {
+      out.textContent = `Różnica: ${diff > 0 ? '+' : ''}${fmtPln(diff)} (${diff < 0 ? 'brakuje wydatku' : 'brakuje przychodu'})`;
+      out.style.color = 'var(--warning)';
+    }
+  }
+
+  function renderAll() {
+    renderHeader();
+    renderWydatki();
+    renderBudzet();
+    renderInwestycje();
+    renderPrzychody();
+    renderKonto();
+  }
+
+  // --- SPLIT RECEIPT MODAL ---
+  function openSplitFromNew() {
+    const total = parseNum($('qaAmount').value) || 100;
+    const baseDesc = $('qaDesc').value.trim() || 'Zakupy';
+    const defCat1 = Number($('qaCategory').value) || data.categories[0].id;
+    const defCat2 = data.categories.find(c => c.name === 'ROZRYWKA')?.id || data.categories[1].id;
+    splitContext = {
+      replaceExpenseId: null,
+      existingGroupId: null,
+      csvRowIdx: null,
+      date: getDatePlInput('qaDate') || defaultDateForMonth(activeMonth),
+      total,
+      baseDesc,
+      parts: [
+        { description: `${baseDesc} (część główna)`, amount: Math.max(0, total - 25), category_id: defCat1, is_fwn: !!(catById(defCat1)?.group_type === 'fwn'), isRemainder: true },
+        { description: `${baseDesc} — wydzielone`, amount: Math.min(total, 25), category_id: defCat2, is_fwn: !!(catById(defCat2)?.group_type === 'fwn'), isRemainder: false }
+      ]
+    };
+    showSplitModal();
+  }
+
+  function openSplitFromExpense(exp) {
+    const groupItems = exp.split_group_id
+      ? data.expenses.filter(e => e.split_group_id === exp.split_group_id)
+      : [exp];
+    const total = Math.round(groupItems.reduce((s, e) => s + e.amount, 0) * 100) / 100;
+    const parts = groupItems.map((e, i) => ({
+      description: e.description,
+      amount: e.amount,
+      category_id: e.category_id,
+      is_fwn: !!e.is_fwn,
+      isRemainder: i === 0
+    }));
+    if (parts.length === 1) {
+      const altCat = data.categories.find(c => c.name === 'ROZRYWKA')?.id || data.categories[0].id;
+      parts.push({ description: `${exp.description} — wydzielone`, amount: 0, category_id: altCat, is_fwn: false, isRemainder: false });
+    }
+    splitContext = {
+      replaceExpenseId: exp.split_group_id ? null : exp.id,
+      existingGroupId: exp.split_group_id || null,
+      csvRowIdx: null,
+      date: exp.date,
+      total,
+      baseDesc: exp.description,
+      parts
+    };
+    showSplitModal();
+  }
+
+  function showSplitModal() {
+    $('splitTotal').value = splitContext.total.toFixed(2).replace('.', ',');
+    setDatePlInput('splitDate', splitContext.date);
+    $('splitBaseDesc').value = splitContext.baseDesc;
+    renderSplitParts();
+    $('splitModal').classList.remove('hidden');
+  }
+
+  function recalcSplitRemainder() {
+    const total = parseNum($('splitTotal').value) || 0;
+    const othersSum = splitContext.parts.slice(1).reduce((s, p) => s + (Number(p.amount) || 0), 0);
+    if (splitContext.parts[0]) {
+      splitContext.parts[0].amount = Math.round((total - othersSum) * 100) / 100;
+    }
+    const hint = $('splitBalanceHint');
+    const rem = splitContext.parts[0] ? splitContext.parts[0].amount : 0;
+    if (rem >= 0 && total > 0) {
+      hint.className = 'tag tag-ok';
+      hint.textContent = `Reszta w 1. części: ${fmtPln(rem)} (suma = ${fmtPln(total)})`;
+    } else {
+      hint.className = 'tag tag-bad';
+      hint.textContent = `Przekroczono kwotę paragonu o ${fmtPln(Math.abs(rem))}!`;
+    }
+  }
+
+  function renderSplitParts() {
+    recalcSplitRemainder();
+    $('splitRowsWrap').innerHTML = splitContext.parts.map((p, i) => `
+      <div class="card card-pad" style="padding:10px;background:var(--surface-alt);" data-sp-idx="${i}">
+        <div class="grid" style="grid-template-columns:1.5fr 110px 1.2fr auto auto;gap:8px;align-items:end;">
+          <div>
+            <label class="field-label">${i === 0 ? 'Opis (reszta paragonu)' : `Opis części ${i + 1}`}</label>
+            <input type="text" class="sp-desc" value="${esc(p.description)}" />
+          </div>
+          <div>
+            <label class="field-label">Kwota (zł)</label>
+            <input type="text" inputmode="decimal" class="sp-amt" value="${Number(p.amount || 0).toFixed(2).replace('.', ',')}" ${i === 0 ? 'readonly style="opacity:0.8;"' : ''} />
+          </div>
+          <div>
+            <label class="field-label">Kategoria</label>
+            <select class="sp-cat">${buildCatOptions(p.category_id)}</select>
+          </div>
+          <label class="checkbox-pill"><input type="checkbox" class="sp-fwn" ${p.is_fwn ? 'checked' : ''} /><span>FWN</span></label>
+          ${i === 0 ? '<div style="width:28px;"></div>' : `<button type="button" class="btn btn-danger-ghost sp-del" data-idx="${i}">✕</button>`}
+        </div>
+      </div>
+    `).join('');
+
+    $('splitRowsWrap').querySelectorAll('[data-sp-idx]').forEach(row => {
+      const idx = Number(row.dataset.spIdx);
+      row.querySelector('.sp-desc').addEventListener('input', e => { splitContext.parts[idx].description = e.target.value; });
+      const amtInp = row.querySelector('.sp-amt');
+      if (idx > 0) {
+        amtInp.addEventListener('input', e => {
+          splitContext.parts[idx].amount = parseNum(e.target.value) || 0;
+          recalcSplitRemainder();
+          const firstAmt = $('splitRowsWrap').querySelector('[data-sp-idx="0"] .sp-amt');
+          if (firstAmt) firstAmt.value = Number(splitContext.parts[0].amount || 0).toFixed(2).replace('.', ',');
+        });
+      }
+      row.querySelector('.sp-cat').addEventListener('change', e => {
+        splitContext.parts[idx].category_id = Number(e.target.value);
+        if (catById(e.target.value)?.group_type === 'fwn') {
+          splitContext.parts[idx].is_fwn = true;
+          row.querySelector('.sp-fwn').checked = true;
+        }
+      });
+      row.querySelector('.sp-fwn').addEventListener('change', e => { splitContext.parts[idx].is_fwn = e.target.checked; });
+      const del = row.querySelector('.sp-del');
+      if (del) del.addEventListener('click', () => { splitContext.parts.splice(idx, 1); renderSplitParts(); });
+    });
+  }
+
+  // --- CSV MODAL ---
+  async function runCsvPreview(mapping = null) {
+    try {
+      const res = await api('/api/csv/preview', {
+        method: 'POST',
+        body: { contentBase64: csvState.contentBase64, rawText: csvState.rawText, mapping }
+      });
+      csvState.preview = res;
+      csvState.rows = res.transactions.map(t => ({ ...t, selected: !t.isDuplicate }));
+      renderCsvPreview();
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  }
+
+  function renderCsvPreview() {
+    const p = csvState.preview;
+    if (!p) return;
+    $('csvPreviewSection').classList.remove('hidden');
+    $('csvMetaInfo').textContent = `Wykryto: ${p.totalParsed} transakcji · Kodowanie: ${p.encoding} · Separator: "${p.separator === '\t' ? 'TAB' : p.separator}"`;
+
+    // Populate column mapping dropdowns
+    const colOpts = sel => p.headers.map((h, i) => `<option value="${i}" ${Number(sel) === i ? 'selected' : ''}>#${i}: ${esc(h || '(pusta)')}</option>`).join('');
+    $('csvDateCol').innerHTML = colOpts(p.mapping.date_col);
+    $('csvDescCol').innerHTML = colOpts(p.mapping.desc_cols[0] ?? 1);
+    $('csvAmountCol').innerHTML = colOpts(p.mapping.amount_col >= 0 ? p.mapping.amount_col : 2);
+    $('csvEncodingSel').value = p.encoding;
+    $('csvSepSel').value = p.separator;
+
+    const showInc = $('csvIncludeIncomes').checked;
+    const visible = csvState.rows.map((r, i) => ({ r, i })).filter(x => showInc || x.r.kind === 'expense');
+
+    $('csvPreviewBody').innerHTML = visible.map(({ r, i }) => `
+      <tr style="${r.isDuplicate ? 'opacity:0.72;' : ''}">
+        <td class="center"><input type="checkbox" class="csv-cb" data-idx="${i}" ${r.selected ? 'checked' : ''} style="width:auto;" /></td>
+        <td>
+          <strong>${esc(r.description)}</strong><br/>
+          <span class="muted" style="font-size:11.5px;">${esc(fmtDatePl(r.date))}${r.matched_keyword ? ` · reguła: „${esc(r.matched_keyword)}”` : ''}</span>
+        </td>
+        <td>
+          ${r.kind === 'income'
+            ? '<span class="tag tag-ok">PRZYCHÓD</span>'
+            : `<select class="csv-cat" data-idx="${i}" style="max-width:190px;padding:4px 6px;font-size:12px;">${buildCatOptions(r.category_id)}</select>
+               <label style="font-size:11px;margin-left:4px;cursor:pointer;"><input type="checkbox" class="csv-fwn" data-idx="${i}" ${r.is_fwn ? 'checked' : ''} style="width:auto;" /> FWN</label>`}
+        </td>
+        <td class="center">${r.isDuplicate ? '<span class="tag tag-fwn">Duplikat</span>' : '<span class="tag tag-ok">Nowa</span>'}</td>
+        <td class="num font-bold ${r.kind === 'income' ? 'text-success' : ''}">${r.kind === 'income' ? '+' : ''}${fmtPln(r.amount)}</td>
+        <td class="num">
+          ${r.kind === 'expense' ? `<button type="button" class="btn btn-sm csv-rule-btn" data-idx="${i}" title="Zapamiętaj regułę dla tego sklepu">+ Reguła</button>` : ''}
+        </td>
+      </tr>
+    `).join('');
+
+    $('csvPreviewBody').querySelectorAll('.csv-cb').forEach(cb => {
+      cb.addEventListener('change', () => {
+        csvState.rows[Number(cb.dataset.idx)].selected = cb.checked;
+        updateCsvSummary();
+      });
+    });
+    $('csvPreviewBody').querySelectorAll('.csv-cat').forEach(sel => {
+      sel.addEventListener('change', () => {
+        const idx = Number(sel.dataset.idx);
+        csvState.rows[idx].category_id = Number(sel.value);
+        if (catById(sel.value)?.group_type === 'fwn') {
+          csvState.rows[idx].is_fwn = true;
+          renderCsvPreview();
+        }
+      });
+    });
+    $('csvPreviewBody').querySelectorAll('.csv-fwn').forEach(cb => {
+      cb.addEventListener('change', () => { csvState.rows[Number(cb.dataset.idx)].is_fwn = cb.checked; });
+    });
+    $('csvPreviewBody').querySelectorAll('.csv-rule-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const row = csvState.rows[Number(btn.dataset.idx)];
+        const suggested = row.description.split(/[\s·,/]+/)[0].toLowerCase();
+        const kw = prompt('Podaj słowo kluczowe do zapamiętania:', suggested);
+        if (!kw) return;
+        try {
+          await api('/api/rules', { method: 'POST', body: { keyword: kw, category_id: row.category_id, is_fwn: row.is_fwn } });
+          toast(`Zapisano regułę: „${kw}”.`);
+          await reload();
+          await runCsvPreview(csvState.preview.mapping);
+        } catch (err) { toast(err.message, 'err'); }
+      });
+    });
+
+    updateCsvSummary();
+  }
+
+  function updateCsvSummary() {
+    const showInc = $('csvIncludeIncomes').checked;
+    const sel = csvState.rows.filter(r => r.selected && (showInc || r.kind === 'expense'));
+    const expSum = sel.filter(r => r.kind === 'expense').reduce((s, r) => s + r.amount, 0);
+    const incSum = sel.filter(r => r.kind === 'income').reduce((s, r) => s + r.amount, 0);
+    $('csvSummaryText').textContent = `Zaznaczono: ${sel.length} · Wydatki: ${fmtPln(expSum)}` + (incSum > 0 ? ` · Przychody: ${fmtPln(incSum)}` : '');
+    $('csvConfirmImportBtn').disabled = sel.length === 0;
+  }
+
+  // --- SETTINGS MODAL ---
+  function renderSettingsModal() {
+    $('setPlansBody').innerHTML = data.categories.map(c => `
+      <tr>
+        <td>${pillHtml(c.name, c.color)}</td>
+        <td class="muted">${c.group_type === 'monthly' ? 'Budżet miesięczny' : 'FWN'}</td>
+        <td class="num">${c.group_type === 'monthly' ? `<input type="text" class="inline-edit cat-plan-inp" data-id="${c.id}" value="${Number(c.monthly_plan).toFixed(2).replace('.', ',')}" />` : '—'}</td>
+        <td class="num">${c.group_type === 'monthly' ? `<button type="button" class="btn btn-sm save-cat-btn" data-id="${c.id}">Zapisz</button>` : ''}</td>
+      </tr>
+    `).join('');
+
+    document.querySelectorAll('.save-cat-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const inp = document.querySelector(`.cat-plan-inp[data-id="${btn.dataset.id}"]`);
+        const val = parseNum(inp.value);
+        if (Number.isNaN(val) || val < 0) return toast('Podaj poprawny limit.', 'err');
+        await api(`/api/categories/${btn.dataset.id}`, { method: 'PUT', body: { monthly_plan: val } });
+        toast('Zaktualizowano plan kategorii.');
+        await reload();
+        renderSettingsModal();
+      });
+    });
+
+    $('newRuleCat').innerHTML = buildCatOptions();
+    $('newFixCat').innerHTML = buildCatOptions();
+
+    $('setRulesBody').innerHTML = data.rules.map(r => `
+      <tr>
+        <td><strong>${esc(r.keyword)}</strong></td>
+        <td>${pillHtml(r.category_name, r.category_color)}</td>
+        <td class="center">${r.is_fwn ? '<span class="tag tag-fwn">FWN</span>' : '—'}</td>
+        <td class="num"><button type="button" class="btn btn-danger-ghost del-rule-btn" data-id="${r.id}">🗑</button></td>
+      </tr>
+    `).join('');
+
+    document.querySelectorAll('.del-rule-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        await api(`/api/rules/${btn.dataset.id}`, { method: 'DELETE' });
+        await reload();
+        renderSettingsModal();
+      });
+    });
+
+    $('setFixedBody').innerHTML = data.fixedTemplates.map(t => `
+      <tr>
+        <td><strong>${esc(t.description)}</strong></td>
+        <td>${pillHtml(t.category_name, t.category_color)}</td>
+        <td class="num font-bold">${fmtPln(t.amount)}</td>
+        <td class="num"><button type="button" class="btn btn-danger-ghost del-fix-btn" data-id="${t.id}">🗑</button></td>
+      </tr>
+    `).join('');
+
+    document.querySelectorAll('.del-fix-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        await api(`/api/fixed-templates/${btn.dataset.id}`, { method: 'DELETE' });
+        await reload();
+        renderSettingsModal();
+      });
+    });
+
+    $('pathsInfoBox').innerHTML = `Baza danych SQLite: ${esc(data.server.dbPath)}<br/>Folder backupów .xlsx: ${esc(data.server.backupDir)}`;
+  }
+
+  // --- PHONE MODAL ---
+  function renderPhoneModal() {
+    const s = data.server;
+    const body = $('phoneModalBody');
+    const urls = (Array.isArray(s.lanUrls) && s.lanUrls.length)
+      ? s.lanUrls
+      : (s.lanUrl ? [{ name: 'Wi-Fi / LAN', ip: '', kind: 'lan', url: s.lanUrl }] : []);
+
+    if (s.lanMode && urls.length > 0) {
+      let selectedIdx = 0;
+      const draw = () => {
+        const cur = urls[selectedIdx] || urls[0];
+        const qr = window.generateQrSvg ? window.generateQrSvg(cur.url, 210) : '';
+        const switcher = urls.length > 1
+          ? `<div style="display:flex;flex-direction:column;gap:4px;">
+              <span class="field-label" style="margin:0;">Wybierz adres sieciowy:</span>
+              <div class="segmented" style="width:100%;">
+                ${urls.map((u, idx) => `<button type="button" class="phone-url-btn ${idx === selectedIdx ? 'active' : ''}" data-idx="${idx}" style="flex:1;">${esc(u.kind === 'vpn' ? `${u.name} (VPN)` : u.name)}</button>`).join('')}
+              </div>
+            </div>`
+          : '';
+        body.innerHTML = `
+          ${switcher}
+          <div class="qr-container">${qr}</div>
+          <div class="code-box" style="text-align:center;font-weight:700;">${esc(cur.url)}</div>
+          <p class="section-sub" style="text-align:center;">
+            ${cur.kind === 'vpn'
+              ? 'Adres VPN (np. Tailscale) działa również poza domowym Wi-Fi i omija blokady routera (wymaga włączonej aplikacji VPN na telefonie).'
+              : 'Upewnij się, że telefon jest w tej samej sieci Wi-Fi. Zeskanuj kod QR aparatem, a następnie wybierz <strong>„Dodaj do ekranu głównego”</strong>.'}
+          </p>
+          <div class="card card-pad space-y" style="background:var(--surface-alt);font-size:12px;padding:12px 14px;">
+            <strong>Nie ładuje się na telefonie?</strong>
+            <ol style="margin:4px 0 0 18px;line-height:1.6;">
+              <li>Uruchom raz plik <code>Odblokuj_WiFi_Zapora.bat</code> (Zapora Windows domyślnie blokuje ruch przychodzący do Node.js).</li>
+              <li>W Windows <em>Ustawienia → Sieć i internet</em> ustaw profil swojej domowej sieci na <strong>Sieć prywatna</strong> (nie <em>Publiczna</em>).</li>
+              <li>Jeśli router blokuje komunikację między urządzeniami (<em>AP Isolation</em> / sieć dla gości), przełącz kod QR powyżej na adres <strong>Tailscale</strong> (jeśli masz Tailscale na telefonie).</li>
+            </ol>
+          </div>
+        `;
+        body.querySelectorAll('.phone-url-btn').forEach(btn => {
+          btn.addEventListener('click', () => {
+            selectedIdx = Number(btn.dataset.idx);
+            draw();
+          });
+        });
+      };
+      draw();
+    } else {
+      body.innerHTML = `
+        <div class="card card-pad space-y" style="background:var(--surface-alt);">
+          <strong>Aktualnie działasz w trybie bezpiecznym (tylko ten komputer).</strong>
+          <p class="section-sub">Aby otworzyć budżet na telefonie w domowym Wi-Fi:</p>
+          <ol style="margin:6px 0 0 18px;font-size:12.5px;line-height:1.6;">
+            <li>Zamknij obecne czarne okno serwera.</li>
+            <li>Uruchom plik <code>Uruchom_Budzet_Telefon.bat</code>.</li>
+            <li>Jeśli telefon nadal nie widzi strony, uruchom raz <code>Odblokuj_WiFi_Zapora.bat</code>.</li>
+          </ol>
+        </div>
+        <div class="muted" style="font-size:12px;">
+          <strong>A poza domem?</strong> Jeśli chcesz bezpieczny dostęp z telefonu spoza domu bez chmury i bez wystawiania portu w świat, możesz użyć prywatnego tunelu VPN (np. <strong>Tailscale</strong> lub WireGuard).
+        </div>
+      `;
+    }
+  }
+
+  async function loadRangeExpenses() {
+    if (!expDateFrom && !expDateTo) { rangeExpensesCache = null; renderWydatki(); return; }
+    try {
+      const qs = new URLSearchParams();
+      if (expDateFrom) qs.set('from', expDateFrom);
+      if (expDateTo) qs.set('to', expDateTo);
+      const res = await api(`/api/expenses?${qs.toString()}`);
+      rangeExpensesCache = res.expenses;
+      renderWydatki();
+    } catch (err) { toast(err.message, 'err'); }
+  }
+
+  async function runXlsxPreview(body) {
+    try {
+      const res = await api('/api/xlsx/preview', { method: 'POST', body });
+      xlsxState.preview = res;
+      const sm = res.summary;
+      $('xlsxPreviewBox').classList.remove('hidden');
+      $('xlsxStatsGrid').innerHTML = `
+        <div class="card kpi"><div class="kpi-label">Nowy: Wydatki</div><div class="kpi-val">${sm.wydatki.count}</div><div class="kpi-sub">${sm.wydatki.from || '—'} → ${sm.wydatki.to || '—'}</div></div>
+        <div class="card kpi"><div class="kpi-label">Stary: Koszty</div><div class="kpi-val">${sm.koszty.count}</div><div class="kpi-sub">${sm.koszty.from || '—'} → ${sm.koszty.to || '—'}</div></div>
+        <div class="card kpi"><div class="kpi-label">Przychody</div><div class="kpi-val">${sm.przychody.count}</div><div class="kpi-sub">${sm.przychody.from || '—'} → ${sm.przychody.to || '—'}</div></div>
+        <div class="card kpi"><div class="kpi-label">Klasy aktywów</div><div class="kpi-val">${sm.assets.count}</div><div class="kpi-sub">arkusz Stan Konta</div></div>
+      `;
+      $('xlsxOptWydatkiLabel').textContent = `Nowy arkusz Wydatki (${sm.wydatki.count} wpisów, ${fmtPln(sm.wydatki.total)})`;
+      const ovNote = sm.koszty.skippedOverlapMonths.length ? ` · pominięto wspólny miesiąc: ${sm.koszty.skippedOverlapMonths.join(', ')}` : '';
+      $('xlsxOptKosztyLabel').textContent = `Stary arkusz Koszty (${sm.koszty.count} wpisów, ${fmtPln(sm.koszty.total)}${ovNote})`;
+      $('xlsxOptPrzychodyLabel').textContent = `Arkusz Przychody (${sm.przychody.count} wpisów, ${fmtPln(sm.przychody.total)})`;
+      $('xlsxOptAssetsLabel').textContent = `Zastąp klasy aktywów ze Stan Konta (${sm.assets.count} klas)`;
+
+      const sampleRows = [...res.samples.wydatki, ...res.samples.koszty];
+      $('xlsxSamplePreview').innerHTML = `<table><thead><tr><th>Data</th><th>Opis</th><th>Kategoria</th><th class="num">Kwota</th><th>Źródło</th></tr></thead><tbody>` +
+        sampleRows.map(r => `<tr><td class="muted">${esc(fmtDatePl(r.date))}</td><td><strong>${esc(r.description)}</strong></td><td>${esc(r.category_name)}${r.is_fwn ? ' <span class="tag tag-fwn">FWN</span>' : ''}</td><td class="num">${fmtPln(r.amount)}</td><td class="muted">${r.source === 'xlsx_wydatki' ? 'Wydatki' : 'Koszty'}</td></tr>`).join('') +
+        `</tbody></table>`;
+
+      $('xlsxConfirmImportBtn').disabled = false;
+      $('xlsxFootInfo').textContent = `Wykryto arkusze: ${res.sheetsFound.join(', ')}`;
+    } catch (err) { toast(err.message, 'err'); }
+  }
+
+  // --- EVENTS ---
+  function bindEvents() {
+    // Tabs
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => { activeTab = btn.dataset.tab; renderHeader(); });
+    });
+
+    $('toggleDateRangeBtn').addEventListener('click', () => $('expPeriodBar').classList.toggle('hidden'));
+    document.querySelectorAll('#periodGranSeg button').forEach(btn => {
+      btn.addEventListener('click', () => { periodGranularity = btn.dataset.val; loadPeriodSummary(); });
+    });
+    $('toggleAllHistoryBtn').addEventListener('click', () => { showAllHistory = !showAllHistory; renderPlanHistoryTable(); });
+    $('toggleAllInvTxBtn').addEventListener('click', () => { showAllInvTx = !showAllInvTx; renderInwestycje(); });
+
+    // Import Hub modal
+    $('openImportHubBtn').addEventListener('click', () => $('importHubModal').classList.remove('hidden'));
+    $('hubOpenCsvBtn').addEventListener('click', () => {
+      $('importHubModal').classList.add('hidden');
+      $('csvProfileSelect').innerHTML = `<option value="">— Auto-detekcja —</option>` +
+        data.csvProfiles.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+      $('csvModal').classList.remove('hidden');
+    });
+    $('hubOpenXlsxBtn').addEventListener('click', () => {
+      $('importHubModal').classList.add('hidden');
+      $('xlsxLoadLocalBtn').classList.toggle('hidden', !data.server.localFinanseXlsx);
+      $('xlsxModal').classList.remove('hidden');
+    });
+
+    // Compact Month-Picker bar & popover
+    initDatePlWrappers();
+    const jumpToMonth = (ym) => {
+      activeMonth = ym;
+      expDateFrom = ''; expDateTo = '';
+      setDatePlInput('expDateFrom', '');
+      setDatePlInput('expDateTo', '');
+      rangeExpensesCache = null;
+      closeMonthPopover();
+      reload();
+    };
+    $('periodPrevBtn').addEventListener('click', () => jumpToMonth(shiftMonthKey(activeMonth, -1)));
+    $('periodNextBtn').addEventListener('click', () => jumpToMonth(shiftMonthKey(activeMonth, 1)));
+    $('periodTodayBtn').addEventListener('click', () => jumpToMonth(currentCalendarMonth()));
+    $('periodTriggerBtn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      const pop = $('monthPopover');
+      const willOpen = pop.classList.contains('hidden');
+      if (willOpen) {
+        popoverYear = Number(activeMonth.slice(0, 4));
+        renderMonthPopover();
+        pop.classList.remove('hidden');
+        $('periodTriggerBtn').setAttribute('aria-expanded', 'true');
+      } else {
+        closeMonthPopover();
+      }
+    });
+    $('monthPopover').addEventListener('click', (e) => e.stopPropagation());
+    $('mpPrevYearBtn').addEventListener('click', () => { popoverYear -= 1; renderMonthPopover(); });
+    $('mpNextYearBtn').addEventListener('click', () => { popoverYear += 1; renderMonthPopover(); });
+    $('mpTodayBtn').addEventListener('click', () => jumpToMonth(currentCalendarMonth()));
+    $('mpLatestBtn').addEventListener('click', () => {
+      const keys = Object.keys(data.monthActivity || {}).sort();
+      jumpToMonth(keys.length ? keys[keys.length - 1] : currentCalendarMonth());
+    });
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('.month-popover-wrap')) closeMonthPopover();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeMonthPopover();
+    });
+
+    // Date range filter (dd/mm/rrrr)
+    $('expDateFrom').addEventListener('change', e => {
+      const raw = e.target.value.trim();
+      if (!raw) { expDateFrom = ''; loadRangeExpenses(); return; }
+      const iso = parseDatePl(raw);
+      if (!iso) return toast('Wpisz datę „Od” w formacie dd/mm/rrrr.', 'err');
+      e.target.value = fmtDatePl(iso);
+      expDateFrom = iso;
+      loadRangeExpenses();
+    });
+    $('expDateTo').addEventListener('change', e => {
+      const raw = e.target.value.trim();
+      if (!raw) { expDateTo = ''; loadRangeExpenses(); return; }
+      const iso = parseDatePl(raw);
+      if (!iso) return toast('Wpisz datę „Do” w formacie dd/mm/rrrr.', 'err');
+      e.target.value = fmtDatePl(iso);
+      expDateTo = iso;
+      loadRangeExpenses();
+    });
+    $('expClearRangeBtn').addEventListener('click', () => {
+      expDateFrom = ''; expDateTo = '';
+      setDatePlInput('expDateFrom', '');
+      setDatePlInput('expDateTo', '');
+      rangeExpensesCache = null;
+      renderWydatki();
+    });
+    const mergeCheck = $('expMergeDupesCheck');
+    if (mergeCheck) {
+      mergeCheck.addEventListener('change', e => {
+        expMergeDupes = e.target.checked;
+        renderWydatki();
+      });
+    }
+
+    $('xlsxLoadLocalBtn').addEventListener('click', () => {
+      xlsxState.useLocalFile = true;
+      xlsxState.contentBase64 = null;
+      runXlsxPreview({ useLocalFile: true });
+    });
+    const handleXlsxFile = (file) => {
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        xlsxState.useLocalFile = false;
+        xlsxState.contentBase64 = reader.result;
+        runXlsxPreview({ contentBase64: reader.result });
+      };
+      reader.readAsDataURL(file);
+    };
+    $('xlsxDropzone').addEventListener('click', () => $('xlsxFileInput').click());
+    $('xlsxFileInput').addEventListener('change', e => handleXlsxFile(e.target.files[0]));
+    $('xlsxDropzone').addEventListener('dragover', e => { e.preventDefault(); $('xlsxDropzone').classList.add('dragover'); });
+    $('xlsxDropzone').addEventListener('dragleave', () => $('xlsxDropzone').classList.remove('dragover'));
+    $('xlsxDropzone').addEventListener('drop', e => { e.preventDefault(); $('xlsxDropzone').classList.remove('dragover'); handleXlsxFile(e.dataTransfer.files[0]); });
+    $('xlsxConfirmImportBtn').addEventListener('click', async () => {
+      try {
+        const res = await api('/api/xlsx/import', {
+          method: 'POST',
+          body: {
+            useLocalFile: xlsxState.useLocalFile,
+            contentBase64: xlsxState.contentBase64,
+            options: {
+              importWydatki: $('xlsxOptWydatki').checked,
+              importKoszty: $('xlsxOptKoszty').checked,
+              importPrzychody: $('xlsxOptPrzychody').checked,
+              importAssets: $('xlsxOptAssets').checked,
+              clearDemoFirst: $('xlsxOptClearDemo').checked
+            }
+          }
+        });
+        $('xlsxModal').classList.add('hidden');
+        if (res.result.latestMonth) activeMonth = res.result.latestMonth;
+        toast(`Zaimportowano: Wydatki ${res.result.addedWydatki}, Koszty ${res.result.addedKoszty}, Przychody ${res.result.addedPrzychody}.`);
+        await reload();
+      } catch (err) { toast(err.message, 'err'); }
+    });
+    // Month shift replaced by global sticky Year/Month bar
+
+    // Theme
+    $('themeToggleBtn').addEventListener('click', () => {
+      const dark = document.documentElement.classList.toggle('dark');
+      $('themeIcon').textContent = dark ? 'Jasny' : 'Ciemny';
+      try { localStorage.setItem('budzet_theme', dark ? 'dark' : 'light'); } catch (_) {}
+    });
+    $('themeIcon').textContent = document.documentElement.classList.contains('dark') ? 'Jasny' : 'Ciemny';
+
+    // Close modals
+    document.querySelectorAll('[data-close]').forEach(btn => {
+      btn.addEventListener('click', () => $(btn.dataset.close).classList.add('hidden'));
+    });
+
+    // Header buttons
+    $('backupXlsxBtn').addEventListener('click', async () => {
+      try {
+        window.location.href = `/api/backup/download?month=${encodeURIComponent(activeMonth)}`;
+        toast('Zapisano i rozpoczęto pobieranie backupu .xlsx (5 arkuszy z formułami).');
+        setTimeout(reload, 800);
+      } catch (err) { toast(err.message, 'err'); }
+    });
+    $('openPhoneBtn').addEventListener('click', () => { renderPhoneModal(); $('phoneModal').classList.remove('hidden'); });
+    $('openSettingsBtn').addEventListener('click', () => { renderSettingsModal(); $('settingsModal').classList.remove('hidden'); });
+    $('clearDemoBtn').addEventListener('click', async () => {
+      if (!confirm('Czy wyczyścić wszystkie dane przykładowe i zacząć od zera? (Kategorie, plany i reguły zostaną zachowane.)')) return;
+      await api('/api/reset-demo', { method: 'POST' });
+      toast('Wyczyszczono dane przykładowe. Możesz wpisywać własny budżet!');
+      await reload();
+    });
+
+    // Quick add live expression preview + live auto-rule
+    const updateQaPreview = () => {
+      const raw = $('qaAmount').value.trim();
+      const out = $('qaExprPreview');
+      if (!raw) { out.textContent = ''; out.classList.remove('err'); return; }
+      const r = evaluateMathExpr(raw);
+      if (r.error) {
+        out.textContent = r.error;
+        out.classList.add('err');
+      } else if (r.multiplyInfo) {
+        out.textContent = `= ${fmtPln(r.value)} (${r.multiplyInfo.qty} szt. × ${r.multiplyInfo.unitPrice.toFixed(2).replace('.', ',')})`;
+        out.classList.remove('err');
+      } else if (r.isExpr) {
+        out.textContent = `= ${fmtPln(r.value)}`;
+        out.classList.remove('err');
+      } else {
+        out.textContent = '';
+        out.classList.remove('err');
+      }
+    };
+    $('qaAmount').addEventListener('input', updateQaPreview);
+
+    $('qaDesc').addEventListener('input', () => {
+      const hit = matchLocalRule($('qaDesc').value);
+      const hint = $('qaAutoHint');
+      if (hit) {
+        $('qaCategory').value = hit.category_id;
+        $('qaFwn').checked = !!hit.is_fwn;
+        hint.textContent = `Auto: ${hit.category_name}${hit.is_fwn ? ' · FWN' : ''}`;
+        hint.classList.remove('hidden');
+      } else {
+        hint.classList.add('hidden');
+      }
+    });
+    $('qaCategory').addEventListener('change', () => {
+      if (catById($('qaCategory').value)?.group_type === 'fwn') $('qaFwn').checked = true;
+    });
+    $('quickAddForm').addEventListener('submit', async e => {
+      e.preventDefault();
+      const exprRes = evaluateMathExpr($('qaAmount').value);
+      if (exprRes.error || exprRes.value <= 0) return toast('Podaj poprawną kwotę lub wyrażenie (np. 3x4,8 lub 15+7,5).', 'err');
+      let desc = $('qaDesc').value.trim();
+      if (exprRes.multiplyInfo && !desc.includes('×')) {
+        desc += ` (${exprRes.multiplyInfo.qty} × ${exprRes.multiplyInfo.unitPrice.toFixed(2).replace('.', ',')} zł)`;
+      }
+      const rawQaDate = $('qaDate').value.trim();
+      const qaDateIso = rawQaDate ? parseDatePl(rawQaDate) : defaultDateForMonth(activeMonth);
+      if (!qaDateIso) return toast('Wpisz poprawną datę w formacie dd/mm/rrrr.', 'err');
+      const catId = Number($('qaCategory').value);
+      const isFwn = $('qaFwn').checked;
+      try {
+        await api('/api/expenses', {
+          method: 'POST',
+          body: {
+            month: activeMonth,
+            date: qaDateIso,
+            description: desc,
+            amount: exprRes.value,
+            category_id: catId,
+            is_fwn: isFwn
+          }
+        });
+        $('qaAmount').value = '';
+        $('qaDesc').value = '';
+        $('qaExprPreview').textContent = '';
+        $('qaAutoHint').classList.add('hidden');
+        $('qaAmount').focus();
+        await reload();
+        const normNew = desc.trim().toLowerCase().replace(/\s+/g, ' ');
+        const sameMonthItems = data.expenses.filter(x =>
+          x.month === qaDateIso.slice(0, 7) &&
+          x.description.trim().toLowerCase().replace(/\s+/g, ' ') === normNew &&
+          Number(x.category_id) === catId &&
+          !!x.is_fwn === isFwn
+        );
+        if (sameMonthItems.length >= 2) {
+          const sumSame = sameMonthItems.reduce((acc, x) => acc + Number(x.amount || 0), 0);
+          toast(`Dodano: ${desc} (${fmtPln(exprRes.value)}) · suma w miesiącu (${sameMonthItems.length}×): ${fmtPln(sumSame)}`);
+        } else {
+          toast(`Dodano: ${desc} (${fmtPln(exprRes.value)})`);
+        }
+      } catch (err) { toast(err.message, 'err'); }
+    });
+
+    $('openNewSplitBtn').addEventListener('click', openSplitFromNew);
+    $('applyFixedBtn').addEventListener('click', async () => {
+      try {
+        const res = await api('/api/expenses/apply-fixed', { method: 'POST', body: { month: activeMonth } });
+        toast(res.added ? `Dodano ${res.added} stałe wydatki miesięczne.` : 'Stałe wydatki w tym miesiącu są już dodane.', res.added ? 'ok' : 'warn');
+        await reload();
+      } catch (err) { toast(err.message, 'err'); }
+    });
+
+    // Filters
+    $('expSearch').addEventListener('input', e => { expSearch = e.target.value; renderWydatki(); });
+    $('expCatFilter').addEventListener('change', e => { expCatFilter = e.target.value; renderWydatki(); });
+    document.querySelectorAll('#expFwnSeg button').forEach(btn => {
+      btn.addEventListener('click', () => { expFwnFilter = btn.dataset.val; renderWydatki(); });
+    });
+    document.querySelectorAll('#expViewSeg button').forEach(btn => {
+      btn.addEventListener('click', () => { expViewMode = btn.dataset.val; renderWydatki(); });
+    });
+
+    // Track last focused numeric field for calculator insertion
+    document.addEventListener('focusin', e => {
+      if (e.target && e.target.tagName === 'INPUT' && e.target.id !== 'calcExprInput' && e.target.type === 'text') {
+        lastAmountInput = e.target;
+      }
+    });
+
+    // Floating calculator
+    const updateCalcOut = () => {
+      const r = evaluateMathExpr($('calcExprInput').value);
+      const out = $('calcResultOut');
+      if (r.error === 'empty') { out.textContent = '= 0,00 zł'; out.style.color = 'var(--primary)'; }
+      else if (r.error) { out.textContent = r.error; out.style.color = 'var(--danger)'; }
+      else { out.textContent = `= ${fmtPln(r.value)}`; out.style.color = 'var(--primary)'; }
+    };
+    const toggleCalc = () => {
+      $('calcPopover').classList.toggle('hidden');
+      if (!$('calcPopover').classList.contains('hidden')) $('calcExprInput').focus();
+    };
+    $('toggleCalcBtn').addEventListener('click', toggleCalc);
+    $('qaCalcBtn').addEventListener('click', () => {
+      lastAmountInput = $('qaAmount');
+      if ($('qaAmount').value && !$('calcExprInput').value) $('calcExprInput').value = $('qaAmount').value;
+      updateCalcOut();
+      toggleCalc();
+    });
+    $('calcCloseBtn').addEventListener('click', () => $('calcPopover').classList.add('hidden'));
+    $('calcExprInput').addEventListener('input', updateCalcOut);
+    $('calcExprInput').addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const r = evaluateMathExpr($('calcExprInput').value);
+        if (!r.error) $('calcExprInput').value = r.value.toFixed(2).replace('.', ',');
+        updateCalcOut();
+      }
+    });
+    document.querySelectorAll('.calc-key').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const k = btn.dataset.ck;
+        const inp = $('calcExprInput');
+        if (k === 'C') inp.value = '';
+        else if (k === 'BS') inp.value = inp.value.slice(0, -1);
+        else if (k === '=') {
+          const r = evaluateMathExpr(inp.value);
+          if (!r.error) inp.value = r.value.toFixed(2).replace('.', ',');
+        } else {
+          inp.value += k;
+        }
+        updateCalcOut();
+        inp.focus();
+      });
+    });
+    $('calcInsertBtn').addEventListener('click', () => {
+      const r = evaluateMathExpr($('calcExprInput').value);
+      if (r.error || r.value < 0) return toast('Najpierw oblicz poprawny wynik.', 'warn');
+      const target = lastAmountInput || $('qaAmount');
+      target.value = r.value.toFixed(2).replace('.', ',');
+      target.dispatchEvent(new Event('input', { bubbles: true }));
+      flashSaved(target);
+      $('calcPopover').classList.add('hidden');
+      target.focus();
+      toast(`Wstawiono ${fmtPln(r.value)} do pola kwoty.`);
+    });
+
+    // Budget suggestions inside normyModal
+    document.querySelectorAll('#sugMonthsSeg button').forEach(btn => {
+      btn.addEventListener('click', () => loadBudgetSuggestions(Number(btn.dataset.m)));
+    });
+    $('applyAllSugBtn').addEventListener('click', () => {
+      document.querySelectorAll('#normyInputsList input[data-suggested]').forEach(inp => {
+        inp.value = Number(inp.dataset.suggested || 0).toFixed(2).replace('.', ',');
+        inp.dispatchEvent(new Event('input'));
+      });
+      if (!$('normyReason').value.trim()) $('normyReason').value = `Korekta wg średniej z ${sugMonths} mies.`;
+      toast('Wstawiono wszystkie sugerowane normy — kliknij „Zapisz nowe normy”.');
+    });
+
+    // Normy budżetu modal
+    $('openNormyModalBtn').addEventListener('click', openNormyModal);
+    $('normySaveBtn').addEventListener('click', async () => {
+      const plans = [];
+      document.querySelectorAll('.normy-cat-inp').forEach(inp => {
+        const v = parseNum(inp.value);
+        if (!Number.isNaN(v) && v >= 0) plans.push({ id: Number(inp.dataset.id), monthly_plan: v });
+      });
+      const fwnPlan = parseNum($('normyFwnInp').value);
+      try {
+        const res = await api('/api/budget-plans', {
+          method: 'POST',
+          body: {
+            month: activeMonth,
+            reason: $('normyReason').value.trim(),
+            plans,
+            fwn_plan_monthly: Number.isNaN(fwnPlan) ? undefined : fwnPlan
+          }
+        });
+        $('normyModal').classList.add('hidden');
+        toast(res.changedCount ? `Zapisano ${res.changedCount} zmian norm budżetu (nowy plan: ${fmtPln(res.total_plan_after)}).` : 'Normy nie zmieniły się.');
+        await reload();
+      } catch (err) { toast(err.message, 'err'); }
+    });
+
+    // Budget settings
+    const saveMs = async (patch, el = null) => {
+      try {
+        await api(`/api/month-settings/${activeMonth}`, { method: 'PUT', body: patch });
+        flashSaved(el);
+        await reload();
+      } catch (err) { toast(err.message, 'err'); }
+    };
+    $('msStartBal').addEventListener('change', e => saveMs({ start_balance: parseNum(e.target.value) || 0 }, e.target));
+    $('msPrevFwn').addEventListener('change', e => saveMs({ prev_fwn_balance: parseNum(e.target.value) || 0 }, e.target));
+    $('msFwnPlan').addEventListener('change', e => saveMs({ fwn_plan_monthly: parseNum(e.target.value) || 0 }, e.target));
+    $('bSplitPctInput').addEventListener('change', e => {
+      const p = Math.max(0, Math.min(100, Math.round(parseNum(e.target.value) || 0)));
+      saveMs({ surplus_fwn_pct: p }, e.target);
+    });
+    document.querySelectorAll('#splitPresets .preset-chip').forEach(btn => {
+      btn.addEventListener('click', () => {
+        saveMs({ surplus_fwn_pct: Number(btn.dataset.fwn) });
+        toast(`Ustawiono podział nadwyżki: ${btn.dataset.fwn}% FWN / ${100 - Number(btn.dataset.fwn)}% Inwestycje.`);
+      });
+    });
+    $('txFwnCheck').addEventListener('change', e => saveMs({ fwn_transfer_done: e.target.checked }));
+    $('txInvCheck').addEventListener('change', e => saveMs({ invest_transfer_done: e.target.checked }));
+    $('txFwnBookBtn').addEventListener('click', async () => {
+      if (!confirm(`Dodać ${fmtPln(data.summary.fwnDepositTotal)} do salda konta FWN i oznaczyć jako przelane?`)) return;
+      await api(`/api/month-settings/${activeMonth}/execute-transfers`, { method: 'POST', body: { target: 'fwn' } });
+      toast('Zaksięgowano wpłatę na konto FWN!');
+      await reload();
+    });
+    $('goToInvestWithAmountBtn').addEventListener('click', async () => {
+      invDeposit = data.summary.totalInvestRecommended;
+      $('invDepositInput').value = invDeposit.toFixed(2).replace('.', ',');
+      activeTab = 'inwestycje';
+      await reload();
+      toast(`Wstawiono ${fmtPln(invDeposit)} do podziału w portfelu.`);
+    });
+
+    // Investments controls
+    $('invDepositInput').addEventListener('input', () => {
+      invDeposit = Math.max(0, parseNum($('invDepositInput').value) || 0);
+    });
+    $('invDepositInput').addEventListener('change', () => {
+      invDeposit = Math.max(0, parseNum($('invDepositInput').value) || 0);
+      reload();
+    });
+    $('fillDepositFromBudgetBtn').addEventListener('click', () => {
+      invDeposit = data.summary.totalInvestRecommended;
+      $('invDepositInput').value = invDeposit.toFixed(2).replace('.', ',');
+      reload();
+    });
+    document.querySelectorAll('#invWrapperSeg button').forEach(btn => {
+      btn.addEventListener('click', () => { invWrapperFilter = btn.dataset.val; reload(); });
+    });
+    $('invCpiInput').addEventListener('change', async e => {
+      const v = parseNum(e.target.value);
+      if (Number.isNaN(v) || v < 0) return;
+      await api('/api/meta-settings', { method: 'PUT', body: { cpi_annual: v } });
+      flashSaved(e.target);
+      await reload();
+    });
+    $('invBandInput').addEventListener('change', async e => {
+      const v = parseNum(e.target.value);
+      if (Number.isNaN(v) || v < 0) return;
+      await api('/api/meta-settings', { method: 'PUT', body: { rebalance_band_pp: v } });
+      flashSaved(e.target);
+      await reload();
+    });
+    // Prevent action buttons inside collapsible <summary> from toggling the panel
+    document.querySelectorAll('.collapsible-summary button').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+    });
+    $('openInvTxModalBtn2').addEventListener('click', () => openInvTxModal());
+    $('openInvTxEmptyBtn').addEventListener('click', () => openInvTxModal());
+    $('addAssetBtn').addEventListener('click', () => openAssetModal(null));
+    $('txModalAddAssetLink').addEventListener('click', () => {
+      $('invTxModal').classList.add('hidden');
+      openAssetModal(null);
+    });
+
+    // Asset modal controls
+    document.querySelectorAll('#assetPresets .preset-chip').forEach(btn => {
+      btn.addEventListener('click', () => {
+        $('assetName').value = btn.dataset.name;
+        assetModalColor = btn.dataset.color || '#1e3a5f';
+        document.querySelectorAll('#assetColors .color-swatch').forEach(s => s.classList.toggle('active', s.dataset.color === assetModalColor));
+        updateAssetWeightHint();
+      });
+    });
+    document.querySelectorAll('#assetWrapperSeg button').forEach(btn => {
+      btn.addEventListener('click', () => {
+        assetModalWrapper = btn.dataset.val;
+        document.querySelectorAll('#assetWrapperSeg button').forEach(b => b.classList.toggle('active', b === btn));
+        updateAssetWrapperDesc();
+      });
+    });
+    document.querySelectorAll('#assetColors .color-swatch').forEach(sw => {
+      sw.addEventListener('click', () => {
+        assetModalColor = sw.dataset.color;
+        document.querySelectorAll('#assetColors .color-swatch').forEach(s => s.classList.toggle('active', s === sw));
+      });
+    });
+    $('assetName').addEventListener('input', updateAssetExistingAccountsHint);
+    $('assetWeight').addEventListener('input', updateAssetWeightHint);
+    $('assetSaveBtn').addEventListener('click', async () => {
+      const name = $('assetName').value.trim();
+      if (!name) return toast('Podaj nazwę klasy aktywów.', 'err');
+      const weight = parseNum($('assetWeight').value) || 0;
+      const contrib = parseNum($('assetContrib').value) || 0;
+      const valRaw = $('assetValue').value.trim();
+      const curVal = valRaw ? (parseNum(valRaw) || 0) : contrib;
+      try {
+        if (editingAssetId) {
+          await api(`/api/investments/assets/${editingAssetId}`, {
+            method: 'PUT',
+            body: {
+              name,
+              color: assetModalColor,
+              account_wrapper: assetModalWrapper,
+              target_weight: weight,
+              contributed_total: contrib,
+              current_value: curVal
+            }
+          });
+          toast(`Zaktualizowano klasę: ${name}.`);
+        } else {
+          await api('/api/investments/assets', {
+            method: 'POST',
+            body: {
+              name,
+              color: assetModalColor,
+              account_wrapper: assetModalWrapper,
+              target_weight: weight,
+              contributed_total: contrib,
+              contributed_quarter: contrib,
+              current_value: curVal
+            }
+          });
+          toast(`Dodano klasę aktywów: ${name} (${wrapperLabel(assetModalWrapper)}).`);
+        }
+        editingAssetId = null;
+        $('assetModal').classList.add('hidden');
+        await reload();
+      } catch (err) { toast(err.message, 'err'); }
+    });
+
+    // Inv TX modal controls
+    document.querySelectorAll('#txModalTypeSeg button').forEach(btn => {
+      btn.addEventListener('click', () => {
+        txModalType = btn.dataset.val;
+        document.querySelectorAll('#txModalTypeSeg button').forEach(b => b.classList.toggle('active', b === btn));
+        updateTxModalEffect();
+      });
+    });
+    $('txModalAsset').addEventListener('change', updateTxModalEffect);
+    $('txModalAmount').addEventListener('input', updateTxModalEffect);
+    $('txModalSaveBtn').addEventListener('click', async () => {
+      const assetId = Number($('txModalAsset').value);
+      const amount = parseNum($('txModalAmount').value);
+      if (!assetId) return toast('Najpierw dodaj klasę aktywów.', 'err');
+      if (Number.isNaN(amount) || amount <= 0) return toast('Podaj poprawną kwotę operacji.', 'err');
+      const rawTxDate = $('txModalDate').value.trim();
+      const txDateIso = rawTxDate ? parseDatePl(rawTxDate) : new Date().toISOString().slice(0, 10);
+      if (!txDateIso) return toast('Wpisz poprawną datę operacji w formacie dd/mm/rrrr.', 'err');
+      try {
+        await api('/api/investments/transactions', {
+          method: 'POST',
+          body: {
+            date: txDateIso,
+            asset_id: assetId,
+            tx_type: txModalType,
+            amount,
+            note: $('txModalNote').value.trim()
+          }
+        });
+        $('invTxModal').classList.add('hidden');
+        toast(`Zapisano operację (${fmtPln(amount)}) i zaktualizowano portfel.`);
+        await reload();
+      } catch (err) { toast(err.message, 'err'); }
+    });
+
+    // Manual RSS refresh from marciniwuc.com
+    $('refreshFboBtn').addEventListener('click', async () => {
+      const btn = $('refreshFboBtn');
+      const prev = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = 'Pobieranie...';
+      try {
+        const res = await api('/api/fbo-feed/refresh', { method: 'POST' });
+        data.fboFeed = { items: res.items, updatedAt: res.updatedAt };
+        renderFboFeed();
+        toast(`Pobrano ${res.items.length} najnowszych wpisów z marciniwuc.com.`);
+      } catch (err) {
+        toast(err.message, 'warn');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = prev;
+      }
+    });
+
+    document.querySelectorAll('#invModeSeg button').forEach(btn => {
+      btn.addEventListener('click', () => { invMode = btn.dataset.val; reload(); });
+    });
+    $('applyRebalanceBtn').addEventListener('click', async () => {
+      if (invDeposit <= 0 && invMode === 'buy_only') return toast('Wpisz kwotę nowej wpłaty do rozdzielenia.', 'warn');
+      if (!confirm('Zaksięgować wyliczone transakcje do wkładu od początku, kwartalnego i wartości aktywów oraz zapisać snapshot?')) return;
+      await api('/api/investments/apply-rebalance', {
+        method: 'POST',
+        body: { deposit: invDeposit, mode: invMode, saveSnapshotMonth: activeMonth }
+      });
+      invDeposit = 0;
+      $('invDepositInput').value = '';
+      toast('Zaksięgowano wpłaty i zapisano snapshot miesiąca!');
+      await reload();
+    });
+    $('saveCurrentSnapBtn').addEventListener('click', async () => {
+      const t = data.investments.totals;
+      await api('/api/investments/snapshots', {
+        method: 'POST',
+        body: { month: activeMonth, total_value: t.current_value, total_contributed: t.contributed_total, note: 'Zapisano ręcznie' }
+      });
+      toast(`Zapisano snapshot portfela za ${activeMonth}.`);
+      await reload();
+    });
+
+    // Income form
+    $('incomeForm').addEventListener('submit', async e => {
+      e.preventDefault();
+      const amount = parseNum($('incAmount').value);
+      if (Number.isNaN(amount) || amount <= 0) return toast('Podaj poprawną kwotę przychodu.', 'err');
+      const rawIncDate = $('incDate').value.trim();
+      const incDateIso = rawIncDate ? parseDatePl(rawIncDate) : defaultDateForMonth(activeMonth);
+      if (!incDateIso) return toast('Wpisz poprawną datę przychodu w formacie dd/mm/rrrr.', 'err');
+      await api('/api/incomes', {
+        method: 'POST',
+        body: { month: activeMonth, date: incDateIso, source: $('incSource').value.trim(), amount }
+      });
+      $('incSource').value = '';
+      $('incAmount').value = '';
+      toast('Dodano przychód.');
+      await reload();
+    });
+
+    // Accounts & Liabilities (clean modal instead of prompt)
+    $('addAccountBtn').addEventListener('click', () => openAccountModal('savings'));
+    $('addLiabilityBtn').addEventListener('click', () => openAccountModal('liability'));
+    $('accModalType').addEventListener('change', e => {
+      const isLiab = e.target.value === 'liability';
+      $('accModalPromoWrap').classList.toggle('hidden', isLiab);
+      $('accountModalTitle').textContent = isLiab ? 'Dodaj zobowiązanie (kredyt / rata)' : 'Dodaj konto lub lokatę';
+    });
+    $('accModalSaveBtn').addEventListener('click', async () => {
+      const type = $('accModalType').value;
+      const name = $('accModalName').value.trim();
+      if (!name) return toast('Podaj nazwę konta lub zobowiązania.', 'err');
+      const balance = parseNum($('accModalBalance').value) || 0;
+      const rate = parseNum($('accModalRate').value) || 0;
+      const isLiab = type === 'liability' ? 1 : 0;
+      const colorMap = { savings: '#15803d', fwn: '#b45309', free_invest: '#6d28d9', ror: '#1e3a5f', liability: '#b91c1c' };
+      let promoIso = '';
+      if (!isLiab) {
+        const rawPromo = $('accModalPromo').value.trim();
+        if (rawPromo) {
+          promoIso = parseDatePl(rawPromo);
+          if (!promoIso) return toast('Wpisz poprawną datę końca promocji w formacie dd/mm/rrrr.', 'err');
+        }
+      }
+      try {
+        await api('/api/accounts', {
+          method: 'POST',
+          body: {
+            name,
+            type,
+            balance,
+            annual_rate: rate,
+            color: colorMap[type] || '#1e3a5f',
+            is_liability: isLiab,
+            promo_end_date: promoIso
+          }
+        });
+        $('accountModal').classList.add('hidden');
+        toast(isLiab ? `Dodano zobowiązanie: ${name}.` : `Dodano konto: ${name}.`);
+        await reload();
+      } catch (err) { toast(err.message, 'err'); }
+    });
+    $('recActual').addEventListener('input', updateReconcile);
+
+    // Split modal actions
+    $('splitTotal').addEventListener('input', () => renderSplitParts());
+    $('splitAddPartBtn').addEventListener('click', () => {
+      const alt = data.categories.find(c => c.name === 'INNE')?.id || data.categories[0].id;
+      splitContext.parts.push({ description: 'Wydzielona część', amount: 0, category_id: alt, is_fwn: false, isRemainder: false });
+      renderSplitParts();
+    });
+    $('splitSaveBtn').addEventListener('click', async () => {
+      const total = parseNum($('splitTotal').value);
+      const rawSplitDate = $('splitDate').value.trim();
+      const splitDateIso = rawSplitDate ? parseDatePl(rawSplitDate) : defaultDateForMonth(activeMonth);
+      if (!splitDateIso) return toast('Wpisz poprawną datę paragonu w formacie dd/mm/rrrr.', 'err');
+      try {
+        await api('/api/expenses/split', {
+          method: 'POST',
+          body: {
+            totalAmount: total,
+            date: splitDateIso,
+            baseDescription: $('splitBaseDesc').value.trim(),
+            replaceExpenseId: splitContext.replaceExpenseId,
+            existingGroupId: splitContext.existingGroupId,
+            items: splitContext.parts
+          }
+        });
+        $('splitModal').classList.add('hidden');
+        toast('Zapisano podzielony paragon!');
+        await reload();
+      } catch (err) { toast(err.message, 'err'); }
+    });
+
+    // CSV modal now opened from Import Hub modal
+    const handleFile = (file) => {
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        csvState.contentBase64 = reader.result;
+        csvState.rawText = null;
+        runCsvPreview();
+      };
+      reader.readAsDataURL(file);
+    };
+    $('csvDropzone').addEventListener('click', () => $('csvFileInput').click());
+    $('csvFileInput').addEventListener('change', e => handleFile(e.target.files[0]));
+    $('csvDropzone').addEventListener('dragover', e => { e.preventDefault(); $('csvDropzone').classList.add('dragover'); });
+    $('csvDropzone').addEventListener('dragleave', () => $('csvDropzone').classList.remove('dragover'));
+    $('csvDropzone').addEventListener('drop', e => {
+      e.preventDefault();
+      $('csvDropzone').classList.remove('dragover');
+      handleFile(e.dataTransfer.files[0]);
+    });
+    $('csvApplyMapBtn').addEventListener('click', () => {
+      if (!csvState.contentBase64 && !csvState.rawText) return toast('Najpierw wybierz plik CSV.', 'warn');
+      runCsvPreview({
+        encoding: $('csvEncodingSel').value,
+        separator: $('csvSepSel').value || undefined,
+        date_col: Number($('csvDateCol').value),
+        desc_cols: [Number($('csvDescCol').value)],
+        amount_col: Number($('csvAmountCol').value)
+      });
+    });
+    $('csvSaveProfileBtn').addEventListener('click', async () => {
+      const name = $('csvProfileName').value.trim();
+      if (!name || !csvState.preview) return toast('Podaj nazwę profilu i załaduj plik CSV.', 'warn');
+      await api('/api/csv/profiles', {
+        method: 'POST',
+        body: {
+          name,
+          separator: $('csvSepSel').value || csvState.preview.separator,
+          encoding: $('csvEncodingSel').value,
+          date_col: Number($('csvDateCol').value),
+          desc_cols: String($('csvDescCol').value),
+          amount_col: Number($('csvAmountCol').value),
+          header_row: csvState.preview.header_row
+        }
+      });
+      toast(`Zapisano profil banku: ${name}`);
+      await reload();
+    });
+    $('csvProfileSelect').addEventListener('change', e => {
+      const pid = Number(e.target.value);
+      if (!pid || (!csvState.contentBase64 && !csvState.rawText)) return;
+      const prof = data.csvProfiles.find(p => Number(p.id) === pid);
+      if (!prof) return;
+      runCsvPreview({
+        separator: prof.separator,
+        encoding: prof.encoding,
+        date_col: prof.date_col,
+        desc_cols: String(prof.desc_cols).split(',').map(Number),
+        amount_col: prof.amount_col,
+        debit_col: prof.debit_col,
+        credit_col: prof.credit_col,
+        header_row: prof.header_row
+      });
+    });
+    $('csvIncludeIncomes').addEventListener('change', renderCsvPreview);
+    $('csvSelectAll').addEventListener('change', e => {
+      const showInc = $('csvIncludeIncomes').checked;
+      csvState.rows.forEach(r => { if (showInc || r.kind === 'expense') r.selected = e.target.checked; });
+      renderCsvPreview();
+    });
+    $('csvConfirmImportBtn').addEventListener('click', async () => {
+      const showInc = $('csvIncludeIncomes').checked;
+      const toImport = csvState.rows.filter(r => r.selected && (showInc || r.kind === 'expense'));
+      if (!toImport.length) return;
+      try {
+        const res = await api('/api/csv/import', { method: 'POST', body: { rows: toImport } });
+        $('csvModal').classList.add('hidden');
+        if (toImport[0]) activeMonth = toImport[0].date.slice(0, 7);
+        toast(`Zaimportowano: ${res.importedExpenses} wydatków, ${res.importedIncomes} przychodów.`);
+        await reload();
+      } catch (err) { toast(err.message, 'err'); }
+    });
+
+    // Settings modal sub-tabs & forms
+    document.querySelectorAll('#settingsSubTabs button').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#settingsSubTabs button').forEach(b => b.classList.toggle('active', b === btn));
+        document.querySelectorAll('.set-panel').forEach(p => p.classList.toggle('hidden', p.id !== `set-${btn.dataset.sub}`));
+      });
+    });
+    $('addCatForm').addEventListener('submit', async e => {
+      e.preventDefault();
+      await api('/api/categories', {
+        method: 'POST',
+        body: { name: $('newCatName').value.trim(), group_type: $('newCatGroup').value, monthly_plan: parseNum($('newCatPlan').value) || 0 }
+      });
+      $('newCatName').value = ''; $('newCatPlan').value = '';
+      await reload(); renderSettingsModal();
+    });
+    $('addRuleForm').addEventListener('submit', async e => {
+      e.preventDefault();
+      await api('/api/rules', {
+        method: 'POST',
+        body: { keyword: $('newRuleKw').value.trim(), category_id: Number($('newRuleCat').value), is_fwn: $('newRuleFwn').checked }
+      });
+      $('newRuleKw').value = '';
+      await reload(); renderSettingsModal();
+    });
+    $('addFixedForm').addEventListener('submit', async e => {
+      e.preventDefault();
+      await api('/api/fixed-templates', {
+        method: 'POST',
+        body: { description: $('newFixDesc').value.trim(), category_id: Number($('newFixCat').value), amount: parseNum($('newFixAmount').value) }
+      });
+      $('newFixDesc').value = ''; $('newFixAmount').value = '';
+      await reload(); renderSettingsModal();
+    });
+    $('resetDemoBtnModal').addEventListener('click', async () => {
+      if (!confirm('Czy na pewno wyczyścić wszystkie transakcje, snapshoty i salda kont?')) return;
+      await api('/api/reset-demo', { method: 'POST' });
+      $('settingsModal').classList.add('hidden');
+      toast('Dane wyczyszczone — gotowe do wpisania własnego budżetu.');
+      await reload();
+    });
+  }
+
+  // --- BOOT ---
+  bindEvents();
+  reload().catch(err => toast('Błąd ładowania danych: ' + err.message, 'err'));
+})();

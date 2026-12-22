@@ -1,0 +1,14 @@
+{
+  "name": "budzet-domowy",
+  "version": "1.0.0",
+  "description": "Lekka, w 100% lokalna aplikacja do budzetu domowego, FWN i inwestycji z backupem .xlsx",
+  "main": "server.js",
+  "scripts": {
+    "start": "node --no-warnings server.js --open",
+    "start:lan": "node --no-warnings server.js --lan --open"
+  },
+  "dependencies": {},
+  "engines": {
+    "node": ">=22.5.0"
+  }
+}
