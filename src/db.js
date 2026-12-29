@@ -4,46 +4,17 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
-
-const MONTH_NAMES_PL = [
-  'Styczeń', 'Luty', 'Marzec', 'Kwiecień', 'Maj', 'Czerwiec',
-  'Lipiec', 'Sierpień', 'Wrzesień', 'Październik', 'Listopad', 'Grudzień'
-];
-
-function formatMonthLabel(ym) {
-  if (!/^\d{4}-\d{2}$/.test(ym || '')) return ym || '';
-  const [y, m] = ym.split('-').map(Number);
-  return `${MONTH_NAMES_PL[m - 1] || m} ${y}`;
-}
-
-function round2(n) {
-  return Math.round((Number(n) || 0) * 100) / 100;
-}
-
-function normalizeDesc(str) {
-  return String(str || '')
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim();
-}
-
-function makeImportHash(date, amount, desc) {
-  const payload = `${date}|${round2(amount).toFixed(2)}|${normalizeDesc(desc).slice(0, 80)}`;
-  return crypto.createHash('sha1').update(payload).digest('hex').slice(0, 20);
-}
-
-function quarterOfMonth(ym) {
-  const [y, m] = ym.split('-').map(Number);
-  return `${y}-Q${Math.ceil(m / 3)}`;
-}
-
-function prevMonthKey(ym) {
-  const [y, m] = ym.split('-').map(Number);
-  if (m === 1) return `${y - 1}-12`;
-  return `${y}-${String(m - 1).padStart(2, '0')}`;
-}
+const {
+  MONTH_NAMES_PL,
+  formatMonthLabel,
+  round2,
+  normalizeDesc,
+  makeImportHash,
+  quarterOfMonth,
+  prevMonthKey,
+  computeXirr,
+  computeTwr
+} = require('./finance-math');
 
 class BudgetDB {
   constructor(dbPath) {
@@ -234,6 +205,20 @@ class BudgetDB {
         created_at TEXT NOT NULL DEFAULT (datetime('now')),
         FOREIGN KEY (asset_id) REFERENCES investment_assets(id) ON DELETE CASCADE
       );
+
+      CREATE TABLE IF NOT EXISTS inflation_monthly (
+        month TEXT PRIMARY KEY,
+        cpi_yoy_pct REAL NOT NULL,
+        note TEXT NOT NULL DEFAULT ''
+      );
+
+      CREATE TABLE IF NOT EXISTS users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        pin_hash TEXT NOT NULL DEFAULT '',
+        color TEXT NOT NULL DEFAULT '#3b82f6',
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
     `);
   }
 
@@ -250,6 +235,15 @@ class BudgetDB {
     }
     if (!hasCol('accounts', 'promo_end_date')) {
       this.db.exec("ALTER TABLE accounts ADD COLUMN promo_end_date TEXT NOT NULL DEFAULT '';");
+    }
+    if (!hasCol('expenses', 'owner_id')) {
+      this.db.exec('ALTER TABLE expenses ADD COLUMN owner_id INTEGER DEFAULT NULL;');
+    }
+    if (!hasCol('expenses', 'is_shared')) {
+      this.db.exec('ALTER TABLE expenses ADD COLUMN is_shared INTEGER NOT NULL DEFAULT 1;');
+    }
+    if (!hasCol('incomes', 'owner_id')) {
+      this.db.exec('ALTER TABLE incomes ADD COLUMN owner_id INTEGER DEFAULT NULL;');
     }
 
     // Allow the same asset class name on different account wrappers (e.g., Zwykłe + IKE + IKZE)
@@ -316,6 +310,11 @@ class BudgetDB {
     for (const k of allowed) {
       if (payload[k] !== undefined && Number.isFinite(Number(payload[k]))) {
         this.setMeta(k, String(Math.max(0, Number(payload[k]))));
+      }
+    }
+    for (const bk of ['couple_mode', 'lan_pin_required']) {
+      if (payload[bk] !== undefined) {
+        this.setMeta(bk, payload[bk] === '1' || payload[bk] === true || payload[bk] === 1 ? '1' : '0');
       }
     }
     return this.getInvestSettings();
@@ -809,28 +808,7 @@ class BudgetDB {
   }
 
   _computeXirr(cashflows) {
-    if (!cashflows || cashflows.length < 2) return null;
-    const t0 = cashflows[0].date.getTime();
-    const yearMs = 365.25 * 86400000;
-    const hasPos = cashflows.some(c => c.amount > 0);
-    const hasNeg = cashflows.some(c => c.amount < 0);
-    if (!hasPos || !hasNeg) return null;
-    const npv = (rate) => cashflows.reduce((sum, cf) => {
-      const yrs = (cf.date.getTime() - t0) / yearMs;
-      return sum + cf.amount / Math.pow(1 + rate, yrs);
-    }, 0);
-    // Safe bisection across [-0.95, 5.0]
-    let lo = -0.95, hi = 5.0;
-    let fLo = npv(lo), fHi = npv(hi);
-    if (!Number.isFinite(fLo) || !Number.isFinite(fHi) || fLo * fHi > 0) return null;
-    for (let i = 0; i < 60; i++) {
-      const mid = (lo + hi) / 2;
-      const fMid = npv(mid);
-      if (Math.abs(fMid) < 1e-4) return round2(mid * 100);
-      if (fLo * fMid <= 0) { hi = mid; fHi = fMid; }
-      else { lo = mid; fLo = fMid; }
-    }
-    return round2(((lo + hi) / 2) * 100);
+    return computeXirr(cashflows);
   }
 
   getInvestmentsData(deposit = 0, mode = 'buy_only', wrapperFilter = 'all') {
@@ -987,18 +965,8 @@ class BudgetDB {
       yearlyGain = calcPeriod(firstOfYear, latest.total_value, latest.total_contributed, `YTD ${latestYear}`);
 
       // Chain-linked TWR (Time-Weighted Return)
-      let twrFactor = 1;
-      for (let i = 1; i < snapshots.length; i++) {
-        const sPrev = snapshots[i - 1];
-        const sCur = snapshots[i];
-        const nf = sCur.total_contributed - sPrev.total_contributed;
-        const base = sPrev.total_value + 0.5 * Math.max(0, nf);
-        if (base > 0) {
-          const r = ((sCur.total_value - sPrev.total_value) - nf) / base;
-          twrFactor *= (1 + r);
-        }
-      }
-      twrPct = round2((twrFactor - 1) * 100);
+      const twrRes = computeTwr(snapshots);
+      twrPct = twrRes.twrPct;
 
       // XIRR (Money-Weighted annualized return)
       const snapDate = (ym) => {
@@ -1027,19 +995,66 @@ class BudgetDB {
       this.db.prepare("SELECT COALESCE(SUM(amount), 0) AS s FROM investment_transactions WHERE tx_type = 'buy' AND wrapper = 'ikze' AND date LIKE ?").get(`${curYear}-%`).s
     );
 
+    const ikeRemaining = round2(Math.max(0, settings.ike_limit - ikeUsed));
+    const ikzeRemaining = round2(Math.max(0, settings.ikze_limit - ikzeUsed));
+    const exemptGainPln = round2(allAssets.reduce((s, a) => {
+      const w = a.account_wrapper || 'standard';
+      const isEx = w === 'ike' || w === 'ikze' || (w === 'oki' && okiWithinLimit);
+      if (!isEx) return s;
+      return s + Math.max(0, Number(a.current_value || 0) - Number(a.contributed_total || 0));
+    }, 0));
+    const standardGainPln = round2(allAssets.reduce((s, a) => {
+      if ((a.account_wrapper || 'standard') !== 'standard') return s;
+      return s + Math.max(0, Number(a.current_value || 0) - Number(a.contributed_total || 0));
+    }, 0));
+    const belkaSavedPln = round2(exemptGainPln * 0.19);
+    const potentialBelkaPln = round2(standardGainPln * 0.19);
+
+    let taxAdvice = 'Limity IKE i IKZE na ten rok są w pełni wykorzystane — kolejne wpłaty kieruj na konto zwykłe lub OKI.';
+    if (ikzeRemaining > 0 && ikeRemaining > 0) {
+      taxAdvice = `Masz wolne limity: IKZE (${ikzeRemaining.toFixed(0)} zł — ulga PIT + 0% Belki) oraz IKE (${ikeRemaining.toFixed(0)} zł — 0% Belki). Kieruj nowe wpłaty najpierw na IKZE/IKE zamiast na konto Zwykłe.`;
+    } else if (ikzeRemaining > 0) {
+      taxAdvice = `Pozostało ${ikzeRemaining.toFixed(0)} zł limitu IKZE (odliczenie PIT + 0% Belki). Warto uzupełnić przed wpłatą na konto Zwykłe.`;
+    } else if (ikeRemaining > 0) {
+      taxAdvice = `Pozostało ${ikeRemaining.toFixed(0)} zł limitu IKE (0% Belki). Kieruj tu nowe wpłaty przed kontem Zwykłym.`;
+    }
+
+    const inflationMonthly = this.getMonthlyInflation();
+    const inflationMap = new Map(inflationMonthly.map(r => [r.month, Number(r.cpi_yoy_pct)]));
+
+    let cumCpiFactor = 1;
+    let cpiSpanSum = 0;
+    let cpiSpanCount = 0;
     const enrichedSnapshots = snapshots.map((s, idx) => {
       const profitTotal = round2(s.total_value - s.total_contributed);
       let monthProfit = 0;
       let monthProfitPct = 0;
+      const monthCpi = inflationMap.has(s.month) ? inflationMap.get(s.month) : settings.cpi_annual;
       if (idx > 0) {
         const p = snapshots[idx - 1];
         const nf = s.total_contributed - p.total_contributed;
         monthProfit = round2((s.total_value - p.total_value) - nf);
         const base = p.total_value + 0.5 * Math.max(0, nf);
         monthProfitPct = base > 0 ? round2((monthProfit / base) * 100) : 0;
+        const mRate = Math.pow(Math.max(0.01, 1 + monthCpi / 100), 1 / 12) - 1;
+        cumCpiFactor *= (1 + mRate);
+        cpiSpanSum += monthCpi;
+        cpiSpanCount++;
       }
-      return { ...s, label: formatMonthLabel(s.month), profit_total: profitTotal, month_profit: monthProfit, month_profit_pct: monthProfitPct };
+      const realValue = round2(s.total_value / cumCpiFactor);
+      return {
+        ...s,
+        label: formatMonthLabel(s.month),
+        profit_total: profitTotal,
+        month_profit: monthProfit,
+        month_profit_pct: monthProfitPct,
+        cpi_yoy_pct: monthCpi,
+        real_value: realValue
+      };
     });
+
+    const effectiveCpi = cpiSpanCount > 0 ? round2(cpiSpanSum / cpiSpanCount) : settings.cpi_annual;
+    const realReturnEffectivePct = round2((((1 + baseNominal / 100) / (1 + effectiveCpi / 100)) - 1) * 100);
 
     return {
       deposit: safeDeposit,
@@ -1060,18 +1075,29 @@ class BudgetDB {
       transactions,
       limits: {
         year: curYear,
-        ike: { used: ikeUsed, limit: settings.ike_limit, pct: settings.ike_limit > 0 ? Math.min(100, round2((ikeUsed / settings.ike_limit) * 100)) : 0 },
-        ikze: { used: ikzeUsed, limit: settings.ikze_limit, pct: settings.ikze_limit > 0 ? Math.min(100, round2((ikzeUsed / settings.ikze_limit) * 100)) : 0 },
+        ike: { used: ikeUsed, limit: settings.ike_limit, remaining: ikeRemaining, pct: settings.ike_limit > 0 ? Math.min(100, round2((ikeUsed / settings.ike_limit) * 100)) : 0 },
+        ikze: { used: ikzeUsed, limit: settings.ikze_limit, remaining: ikzeRemaining, pct: settings.ikze_limit > 0 ? Math.min(100, round2((ikzeUsed / settings.ikze_limit) * 100)) : 0 },
         oki: { used: okiValue, limit: settings.oki_limit, pct: settings.oki_limit > 0 ? Math.min(100, round2((okiValue / settings.oki_limit) * 100)) : 0, isFuture: true }
+      },
+      taxOptimization: {
+        belkaSavedPln,
+        potentialBelkaPln,
+        exemptGainPln,
+        standardGainPln,
+        ikeRemaining,
+        ikzeRemaining,
+        advice: taxAdvice
       },
       metrics: {
         twrPct,
         xirrPct,
-        realReturnPct,
+        realReturnPct: realReturnEffectivePct,
         realBaseLabel: xirrPct !== null ? 'na bazie XIRR' : (twrPct !== null ? 'na bazie TWR' : 'od początku'),
-        cpiAnnual: cpi,
+        cpiAnnual: effectiveCpi,
+        hasCustomMonthlyCpi: inflationMonthly.length > 0,
         outsideBandCount: computedAssets.filter(a => a.outside_band).length
       },
+      inflationMonthly,
       totals: {
         contributed_total: totalContributed,
         contributed_quarter: totalQuarterContrib,
@@ -1390,9 +1416,74 @@ class BudgetDB {
     return { granularity: 'months', categories, columns: cols };
   }
 
+  getDefaultMonth() {
+    const now = new Date();
+    const nowYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const hasNowData =
+      this.db.prepare('SELECT 1 FROM expenses WHERE month = ? LIMIT 1').get(nowYm) ||
+      this.db.prepare('SELECT 1 FROM incomes WHERE month = ? LIMIT 1').get(nowYm);
+    if (hasNowData) return nowYm;
+
+    if (this.getMeta('demo_data', '0') === '1') {
+      const latestExp = this.db.prepare('SELECT month FROM expenses ORDER BY month DESC LIMIT 1').get();
+      const latestInc = this.db.prepare('SELECT month FROM incomes ORDER BY month DESC LIMIT 1').get();
+      const candidates = [latestExp && latestExp.month, latestInc && latestInc.month]
+        .filter(m => /^\d{4}-\d{2}$/.test(m || ''))
+        .sort();
+      if (candidates.length) return candidates[candidates.length - 1];
+    }
+    return nowYm;
+  }
+
+  getBudgetAnomalies(month) {
+    if (!/^\d{4}-\d{2}$/.test(month || '')) return [];
+    const cats = this.db.prepare("SELECT id, name, color FROM categories WHERE group_type = 'monthly' ORDER BY sort_order ASC").all();
+    const curRows = this.db.prepare('SELECT category_id, COALESCE(SUM(amount), 0) AS s FROM expenses WHERE month = ? GROUP BY category_id').all(month);
+    const curMap = new Map(curRows.map(r => [Number(r.category_id), round2(r.s)]));
+
+    const priorMonths = this.db.prepare('SELECT DISTINCT month FROM expenses WHERE month < ? ORDER BY month DESC LIMIT 6').all(month).map(r => r.month);
+    const [yStr, mStr] = month.split('-');
+    const prevYearMonth = `${Number(yStr) - 1}-${mStr}`;
+    const yoyRows = this.db.prepare('SELECT category_id, COALESCE(SUM(amount), 0) AS s FROM expenses WHERE month = ? GROUP BY category_id').all(prevYearMonth);
+    const yoyMap = new Map(yoyRows.map(r => [Number(r.category_id), round2(r.s)]));
+
+    const anomalies = [];
+    for (const c of cats) {
+      const spent = curMap.get(Number(c.id)) || 0;
+      if (spent < 30) continue;
+
+      let avg6 = 0;
+      if (priorMonths.length > 0) {
+        const placeholders = priorMonths.map(() => '?').join(',');
+        const hist = this.db.prepare(`SELECT month, COALESCE(SUM(amount), 0) AS s FROM expenses WHERE category_id = ? AND month IN (${placeholders}) GROUP BY month`).all(c.id, ...priorMonths);
+        if (hist.length > 0) {
+          avg6 = round2(hist.reduce((s, r) => s + Number(r.s), 0) / hist.length);
+        }
+      }
+      const prevYearSpent = yoyMap.get(Number(c.id)) || 0;
+      const yoyPct = prevYearSpent > 0 ? round2(((spent - prevYearSpent) / prevYearSpent) * 100) : null;
+      const diffPct = avg6 > 0 ? round2(((spent - avg6) / avg6) * 100) : null;
+
+      if ((diffPct !== null && diffPct >= 25) || (yoyPct !== null && yoyPct >= 30)) {
+        anomalies.push({
+          category_id: c.id,
+          category_name: c.name,
+          color: c.color,
+          spent,
+          avg6,
+          diffPct,
+          prevYearSpent,
+          yoyPct
+        });
+      }
+    }
+    return anomalies.sort((a, b) => (b.diffPct || b.yoyPct || 0) - (a.diffPct || a.yoyPct || 0)).slice(0, 5);
+  }
+
   getBootstrap(month, deposit = 0, mode = 'buy_only', wrapperFilter = 'all') {
-    const targetMonth = /^\d{4}-\d{2}$/.test(month || '') ? month : '2026-06';
+    const targetMonth = /^\d{4}-\d{2}$/.test(month || '') ? month : this.getDefaultMonth();
     const summary = this.computeMonthSummary(targetMonth);
+    const anomalies = this.getBudgetAnomalies(targetMonth);
     const expenses = this.getExpenses(targetMonth);
     const incomes = this.getIncomes(targetMonth);
     const categories = this.getCategories();
@@ -1420,6 +1511,7 @@ class BudgetDB {
       fixedTemplates,
       csvProfiles,
       summary,
+      anomalies,
       expenses,
       incomes,
       investments,
@@ -1428,12 +1520,120 @@ class BudgetDB {
       monthlyTrend,
       freshness,
       fortress,
-      fboFeed
+      fboFeed,
+      users: this.getUsers(),
+      coupleMode: this.getMeta('couple_mode', '0') === '1',
+      lanPinRequired: this.getMeta('lan_pin_required', '0') === '1',
+      coupleSettlement: this.getCoupleSettlement(targetMonth)
+    };
+  }
+
+  // --- USERS, PIN & COUPLE SETTLEMENT ---
+  _hashPin(pin) {
+    const clean = String(pin || '').trim();
+    if (!clean) return '';
+    return crypto.createHash('sha256').update(`budzet_pin:${clean}`).digest('hex');
+  }
+
+  getUsers() {
+    return this.db.prepare("SELECT id, name, color, (pin_hash != '') AS hasPin FROM users ORDER BY id ASC").all()
+      .map(u => ({ id: u.id, name: u.name, color: u.color, hasPin: !!u.hasPin }));
+  }
+
+  hasAnyPin() {
+    const row = this.db.prepare("SELECT COUNT(*) AS c FROM users WHERE pin_hash != ''").get();
+    return Number(row && row.c) > 0;
+  }
+
+  saveUser({ id = null, name, pin = undefined, color = '#3b82f6' }) {
+    const safeName = String(name || '').trim();
+    if (!safeName) throw new Error('Podaj imię lub nazwę profilu.');
+    const safeColor = /^#[0-9a-fA-F]{6}$/.test(color || '') ? color : '#3b82f6';
+    if (id) {
+      const existing = this.db.prepare('SELECT * FROM users WHERE id = ?').get(Number(id));
+      if (!existing) throw new Error('Nie znaleziono profilu.');
+      const nextPinHash = pin === undefined ? existing.pin_hash : (String(pin).trim() ? this._hashPin(pin) : '');
+      this.db.prepare('UPDATE users SET name = ?, color = ?, pin_hash = ? WHERE id = ?')
+        .run(safeName, safeColor, nextPinHash, Number(id));
+      return this.getUsers().find(u => u.id === Number(id));
+    }
+    const pinHash = pin ? this._hashPin(pin) : '';
+    const res = this.db.prepare('INSERT INTO users (name, pin_hash, color) VALUES (?, ?, ?)').run(safeName, pinHash, safeColor);
+    return this.getUsers().find(u => u.id === Number(res.lastInsertRowid));
+  }
+
+  deleteUser(id) {
+    const uid = Number(id);
+    this.runInTransaction(() => {
+      this.db.prepare('UPDATE expenses SET owner_id = NULL WHERE owner_id = ?').run(uid);
+      this.db.prepare('UPDATE incomes SET owner_id = NULL WHERE owner_id = ?').run(uid);
+      this.db.prepare('DELETE FROM users WHERE id = ?').run(uid);
+    });
+  }
+
+  verifyPin(pin) {
+    const hash = this._hashPin(pin);
+    if (!hash) return null;
+    const u = this.db.prepare('SELECT id, name, color FROM users WHERE pin_hash = ? LIMIT 1').get(hash);
+    return u ? { id: u.id, name: u.name, color: u.color } : null;
+  }
+
+  getCoupleSettlement(month) {
+    const users = this.getUsers();
+    if (users.length < 2 || !/^\d{4}-\d{2}$/.test(month || '')) return null;
+    const [u1, u2] = users;
+    const expRows = this.db.prepare('SELECT owner_id, is_shared, amount FROM expenses WHERE month = ?').all(month);
+    const incRows = this.db.prepare('SELECT owner_id, amount FROM incomes WHERE month = ?').all(month);
+
+    let sharedTotal = 0;
+    const paidShared = { [u1.id]: 0, [u2.id]: 0 };
+    const paidPrivate = { [u1.id]: 0, [u2.id]: 0 };
+    for (const e of expRows) {
+      const amt = Number(e.amount || 0);
+      const oid = Number(e.owner_id);
+      if (Number(e.is_shared) === 0) {
+        if (oid === u1.id || oid === u2.id) paidPrivate[oid] = round2(paidPrivate[oid] + amt);
+      } else {
+        sharedTotal = round2(sharedTotal + amt);
+        if (oid === u1.id || oid === u2.id) paidShared[oid] = round2(paidShared[oid] + amt);
+      }
+    }
+
+    const incByUser = { [u1.id]: 0, [u2.id]: 0 };
+    for (const i of incRows) {
+      const oid = Number(i.owner_id);
+      if (oid === u1.id || oid === u2.id) incByUser[oid] = round2(incByUser[oid] + Number(i.amount || 0));
+    }
+
+    const half = round2(sharedTotal / 2);
+    const diff5050 = round2(paidShared[u1.id] - half);
+    const totInc = round2(incByUser[u1.id] + incByUser[u2.id]);
+    const ratio1 = totInc > 0 ? incByUser[u1.id] / totInc : 0.5;
+    const fair1 = round2(sharedTotal * ratio1);
+    const diffProp = round2(paidShared[u1.id] - fair1);
+
+    const formatTransfer = (diffVal) => {
+      if (Math.abs(diffVal) < 0.01) return { from: null, to: null, amount: 0, text: 'Rozliczeni na zero' };
+      if (diffVal > 0) return { from: u2.name, to: u1.name, amount: diffVal, text: `${u2.name} dopłaca ${u1.name}` };
+      return { from: u1.name, to: u2.name, amount: Math.abs(diffVal), text: `${u1.name} dopłaca ${u2.name}` };
+    };
+
+    return {
+      users: [u1, u2].map(u => ({
+        ...u,
+        paidShared: paidShared[u.id],
+        paidPrivate: paidPrivate[u.id],
+        income: incByUser[u.id]
+      })),
+      sharedTotal,
+      split5050: formatTransfer(diff5050),
+      splitProportional: formatTransfer(diffProp),
+      ratio1Pct: round2(ratio1 * 100)
     };
   }
 
   // --- MUTATIONS ---
-  addExpense({ month, date, description, amount, category_id, is_fwn, split_group_id = null, source = 'manual', import_hash = null }) {
+  addExpense({ month, date, description, amount, category_id, is_fwn, split_group_id = null, source = 'manual', import_hash = null, owner_id = null, is_shared = 1 }) {
     const numAmount = round2(amount);
     if (!Number.isFinite(numAmount) || numAmount <= 0) throw new Error('Nieprawidłowa kwota wydatku.');
     const safeDesc = String(description || '').trim();
@@ -1443,12 +1643,14 @@ class BudgetDB {
     const cat = this.db.prepare('SELECT * FROM categories WHERE id = ?').get(Number(category_id));
     if (!cat) throw new Error('Wybrana kategoria nie istnieje.');
     const fwnFlag = is_fwn !== undefined ? (is_fwn ? 1 : 0) : (cat.group_type === 'fwn' ? 1 : 0);
+    const sharedFlag = is_shared === 0 || is_shared === false ? 0 : 1;
+    const ownerVal = owner_id ? Number(owner_id) : null;
     const hash = import_hash || makeImportHash(safeDate, numAmount, safeDesc);
 
     const res = this.db.prepare(`
-      INSERT INTO expenses (month, date, description, amount, category_id, is_fwn, split_group_id, source, import_hash)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(safeMonth, safeDate, safeDesc, numAmount, cat.id, fwnFlag, split_group_id, source, hash);
+      INSERT INTO expenses (month, date, description, amount, category_id, is_fwn, split_group_id, source, import_hash, owner_id, is_shared)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(safeMonth, safeDate, safeDesc, numAmount, cat.id, fwnFlag, split_group_id, source, hash, ownerVal, sharedFlag);
     return this.db.prepare(`
       SELECT e.*, c.name AS category_name, c.color AS category_color
       FROM expenses e JOIN categories c ON c.id = e.category_id WHERE e.id = ?
@@ -1468,11 +1670,13 @@ class BudgetDB {
     const cat = this.db.prepare('SELECT * FROM categories WHERE id = ?').get(catId);
     if (!cat) throw new Error('Nieprawidłowa kategoria.');
     const isFwn = payload.is_fwn !== undefined ? (payload.is_fwn ? 1 : 0) : existing.is_fwn;
+    const isShared = payload.is_shared !== undefined ? (payload.is_shared ? 1 : 0) : existing.is_shared;
+    const ownerId = payload.owner_id !== undefined ? (payload.owner_id ? Number(payload.owner_id) : null) : existing.owner_id;
 
     this.db.prepare(`
-      UPDATE expenses SET month = ?, date = ?, description = ?, amount = ?, category_id = ?, is_fwn = ?
+      UPDATE expenses SET month = ?, date = ?, description = ?, amount = ?, category_id = ?, is_fwn = ?, is_shared = ?, owner_id = ?
       WHERE id = ?
-    `).run(month, date, desc, amount, catId, isFwn, Number(id));
+    `).run(month, date, desc, amount, catId, isFwn, isShared, ownerId, Number(id));
     return this.db.prepare('SELECT * FROM expenses WHERE id = ?').get(Number(id));
   }
 
@@ -1501,7 +1705,7 @@ class BudgetDB {
       throw new Error(`Suma części (${sum.toFixed(2)} zł) nie zgadza się z kwotą paragonu (${total.toFixed(2)} zł).`);
     }
 
-    const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(date || '') ? date : '2026-06-01';
+    const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(date || '') ? date : new Date().toISOString().slice(0, 10);
     const month = safeDate.slice(0, 7);
     const groupId = existingGroupId || `split_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
 
@@ -1556,7 +1760,7 @@ class BudgetDB {
     return { added };
   }
 
-  addIncome({ month, date, source, amount, import_hash = null }) {
+  addIncome({ month, date, source, amount, import_hash = null, owner_id = null }) {
     const num = round2(amount);
     if (!Number.isFinite(num) || num <= 0) throw new Error('Nieprawidłowa kwota przychodu.');
     const safeSrc = String(source || '').trim();
@@ -1564,9 +1768,10 @@ class BudgetDB {
     const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(date || '') ? date : `${month}-01`;
     const safeMonth = safeDate.slice(0, 7);
     const hash = import_hash || makeImportHash(safeDate, num, safeSrc);
+    const ownerVal = owner_id ? Number(owner_id) : null;
     const res = this.db.prepare(
-      'INSERT INTO incomes (month, date, source, amount, import_hash) VALUES (?, ?, ?, ?, ?)'
-    ).run(safeMonth, safeDate, safeSrc, num, hash);
+      'INSERT INTO incomes (month, date, source, amount, import_hash, owner_id) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run(safeMonth, safeDate, safeSrc, num, hash, ownerVal);
     return this.db.prepare('SELECT * FROM incomes WHERE id = ?').get(res.lastInsertRowid);
   }
 
@@ -1889,6 +2094,26 @@ class BudgetDB {
 
   deleteAccount(id) {
     this.db.prepare('DELETE FROM accounts WHERE id = ?').run(Number(id));
+  }
+
+  // --- MONTHLY INFLATION ---
+  getMonthlyInflation() {
+    return this.db.prepare('SELECT month, cpi_yoy_pct, note FROM inflation_monthly ORDER BY month DESC').all();
+  }
+
+  upsertMonthlyInflation({ month, cpi_yoy_pct, note = '' }) {
+    if (!/^\d{4}-\d{2}$/.test(month || '')) throw new Error('Podaj miesiąc w formacie RRRR-MM.');
+    const num = round2(cpi_yoy_pct);
+    if (!Number.isFinite(num) || num < -20 || num > 200) throw new Error('Podaj poprawną wartość inflacji r/r (%).');
+    this.db.prepare(`
+      INSERT INTO inflation_monthly (month, cpi_yoy_pct, note)
+      VALUES (?, ?, ?)
+      ON CONFLICT(month) DO UPDATE SET cpi_yoy_pct = excluded.cpi_yoy_pct, note = excluded.note
+    `).run(month, num, String(note || '').trim());
+  }
+
+  deleteMonthlyInflation(month) {
+    this.db.prepare('DELETE FROM inflation_monthly WHERE month = ?').run(String(month || ''));
   }
 
   // --- CSV PROFILES ---

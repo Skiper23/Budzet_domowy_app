@@ -1,0 +1,13 @@
+# Lokalna baza danych SQLite (nie nadpisywać przy git pull/push)
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/*.db-journal
+
+# Automatyczne i dzienne kopie zapasowe
+backups/
+
+# Zależności i pliki systemowe
+node_modules/
+.DS_Store
+Thumbs.db

@@ -5,7 +5,8 @@
   "main": "server.js",
   "scripts": {
     "start": "node --no-warnings server.js --open",
-    "start:lan": "node --no-warnings server.js --lan --open"
+    "start:lan": "node --no-warnings server.js --lan --open",
+    "test": "node --test tests/*.test.js"
   },
   "dependencies": {},
   "engines": {

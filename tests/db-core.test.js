@@ -1,0 +1,116 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const { BudgetDB } = require('../src/db');
+
+function makeTempDb() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'budzet-test-'));
+  const dbPath = path.join(dir, 'test.db');
+  const db = new BudgetDB(dbPath);
+  return {
+    db,
+    cleanup: () => {
+      db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+}
+
+test('BudgetDB seeds demo data and computes month summary & FWN', () => {
+  const { db, cleanup } = makeTempDb();
+  try {
+    assert.equal(db.getMeta('demo_data'), '1');
+    const summary = db.computeMonthSummary('2026-06');
+    assert.equal(summary.month, '2026-06');
+    assert.ok(summary.incomeTotal > 0);
+    assert.ok(summary.regularWithInv > 0);
+    assert.ok(summary.fwnActualSpent > 0);
+  } finally {
+    cleanup();
+  }
+});
+
+test('BudgetDB getInvestmentsData computes rebalancing and Belka exemption', () => {
+  const { db, cleanup } = makeTempDb();
+  try {
+    const inv = db.getInvestmentsData(1000, 'buy_only', 'all');
+    assert.equal(inv.deposit, 1000);
+    assert.ok(inv.assets.length > 0);
+    const totalBuy = inv.assets.reduce((s, a) => s + a.trade_amount, 0);
+    assert.ok(Math.abs(totalBuy - 1000) < 0.05);
+    assert.ok(inv.taxOptimization);
+    assert.ok(inv.taxOptimization.ikeRemaining > 0);
+  } finally {
+    cleanup();
+  }
+});
+
+test('BudgetDB getBudgetAnomalies detects category spikes vs 6m average', () => {
+  const { db, cleanup } = makeTempDb();
+  try {
+    const jedzenie = db.getCategories().find(c => c.name === 'JEDZENIE');
+    db.addExpense({ month: '2026-07', date: '2026-07-10', description: 'Wielkie zakupy', amount: 1200, category_id: jedzenie.id, is_fwn: false });
+    const anomalies = db.getBudgetAnomalies('2026-07');
+    assert.ok(anomalies.some(a => a.category_name === 'JEDZENIE' && a.diffPct >= 25));
+  } finally {
+    cleanup();
+  }
+});
+
+test('BudgetDB stores monthly CPI readings and computes real_value on snapshots', () => {
+  const { db, cleanup } = makeTempDb();
+  try {
+    db.upsertMonthlyInflation({ month: '2026-06', cpi_yoy_pct: 6.0, note: 'GUS' });
+    const rows = db.getMonthlyInflation();
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].cpi_yoy_pct, 6);
+    const inv = db.getInvestmentsData();
+    assert.ok(inv.snapshots.length >= 2);
+    assert.ok(inv.snapshots[inv.snapshots.length - 1].real_value < inv.snapshots[inv.snapshots.length - 1].total_value);
+  } finally {
+    cleanup();
+  }
+});
+
+test('BudgetDB supports user PINs and couple 50/50 + proportional settlement', () => {
+  const { db, cleanup } = makeTempDb();
+  try {
+    db.resetDemoData();
+    const u1 = db.saveUser({ name: 'Ania', pin: '1234', color: '#3b82f6' });
+    const u2 = db.saveUser({ name: 'Kuba', pin: '5678', color: '#10b981' });
+    assert.equal(db.verifyPin('1234').id, u1.id);
+    assert.equal(db.verifyPin('0000'), null);
+
+    const cat = db.getCategories().find(c => c.group_type === 'monthly');
+    db.addIncome({ month: '2026-12', date: '2026-12-01', source: 'Pensja A', amount: 6000, owner_id: u1.id });
+    db.addIncome({ month: '2026-12', date: '2026-12-01', source: 'Pensja B', amount: 4000, owner_id: u2.id });
+    db.addExpense({ month: '2026-12', date: '2026-12-05', description: 'Zakupy', amount: 1000, category_id: cat.id, owner_id: u1.id, is_shared: 1 });
+    db.addExpense({ month: '2026-12', date: '2026-12-06', description: 'Prywatne B', amount: 200, category_id: cat.id, owner_id: u2.id, is_shared: 0 });
+
+    const cs = db.getCoupleSettlement('2026-12');
+    assert.equal(cs.sharedTotal, 1000);
+    assert.equal(cs.split5050.from, 'Kuba');
+    assert.equal(cs.split5050.amount, 500);
+    assert.equal(cs.splitProportional.from, 'Kuba');
+    assert.equal(cs.splitProportional.amount, 400);
+  } finally {
+    cleanup();
+  }
+});
+
+test('BudgetDB getDefaultMonth returns latest demo month for demo DB and current month after reset', () => {
+  const { db, cleanup } = makeTempDb();
+  try {
+    assert.equal(db.getDefaultMonth(), '2026-06');
+    db.resetDemoData();
+    const now = new Date();
+    const nowYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    assert.equal(db.getDefaultMonth(), nowYm);
+  } finally {
+    cleanup();
+  }
+});

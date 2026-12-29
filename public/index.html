@@ -46,6 +46,7 @@
         <div class="header-actions">
           <button type="button" id="openImportHubBtn" class="btn btn-primary">Import</button>
           <button type="button" id="backupXlsxBtn" class="btn" title="Zapisuje 1 kopię dzienną (maks. 10 ostatnich) i nadpisuje Budzet_auto_latest.xlsx">Backup .xlsx</button>
+          <button type="button" id="activeProfileBtn" class="btn hidden" title="Aktywny profil / zmień osobę"></button>
           <button type="button" id="openSettingsBtn" class="btn" title="Ustawienia, reguły, stałe, telefon QR i kalkulator">Ustawienia</button>
           <button type="button" id="themeToggleBtn" class="btn" title="Przełącz motyw jasny / ciemny"><span id="themeIcon">Ciemny</span></button>
         </div>
@@ -168,7 +169,20 @@
             <button type="submit" class="btn btn-primary" style="min-height:40px;padding:0 18px;">Dodaj</button>
           </div>
         </form>
+        <div id="qaCoupleRow" class="row-flex hidden" style="gap:10px;padding-top:6px;border-top:1px solid var(--border-subtle);font-size:12.5px;">
+          <label class="row-flex" style="gap:6px;">
+            <span class="muted">Kto płacił:</span>
+            <select id="qaOwner" style="width:auto;min-width:130px;"></select>
+          </label>
+          <label class="row-flex" style="gap:6px;cursor:pointer;">
+            <input id="qaShared" type="checkbox" checked />
+            <span>Wydatek wspólny (do rozliczenia pary)</span>
+          </label>
+        </div>
       </div>
+
+      <div id="coupleSettlementCard" class="card card-pad hidden" style="border-left:4px solid var(--primary);"></div>
+      <div id="budgetAnomaliesBanner" class="card card-pad hidden" style="border-left:4px solid var(--warn);background:rgba(245,158,11,0.08);"></div>
 
       <!-- PROMINENT MONTHLY TOTAL -->
       <div id="expTotalHero" class="card exp-total-hero">
@@ -641,6 +655,7 @@
         </div>
         <div id="invContextHint" class="muted" style="font-size:12px;"></div>
         <div class="limit-grid" id="invLimitsGrid"></div>
+        <div id="invTaxOptBar" class="hidden" style="margin-top:8px;padding:10px 12px;border-radius:8px;background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.25);font-size:12.5px;"></div>
       </div>
 
       <!-- 3. Unified Rebalancing & Portfolio Table -->
@@ -669,6 +684,13 @@
             <div class="segmented" id="invModeSeg">
               <button type="button" data-val="buy_only" class="active">Tylko zakupy</button>
               <button type="button" data-val="full">Kup i sprzedaj</button>
+            </div>
+          </div>
+          <div class="rebal-group">
+            <span class="rebal-group-label">Widok tabeli</span>
+            <div class="segmented" id="invGroupSeg">
+              <button type="button" data-val="split" class="active" title="Każde źródło/konto jako osobny wiersz">Osobno</button>
+              <button type="button" data-val="grouped" title="Sumuj pozycje o tej samej nazwie z różnych źródeł/kont">Suma wg nazwy</button>
             </div>
           </div>
           <div class="spacer"></div>
@@ -748,10 +770,23 @@
           </div>
           <div class="legend">
             <span class="legend-item"><span class="pill-dot" style="background:var(--chart-1);"></span> Wartość portfela</span>
+            <span class="legend-item"><span class="pill-dot" style="background:var(--success);"></span> Wartość realna (po CPI)</span>
             <span class="legend-item"><span class="pill-dot" style="background:var(--text-muted);"></span> Wkład własny</span>
           </div>
         </div>
         <div class="chart-box" id="invChartBox"></div>
+
+        <details id="invInflationDetails" style="margin-top:8px;border-top:1px solid var(--border-subtle);padding-top:10px;">
+          <summary style="cursor:pointer;font-size:13px;font-weight:600;">Odczyty inflacji w Polsce (CPI r/r %) — ręczne miesięczne korekty (offline)</summary>
+          <p class="section-sub" style="margin:4px 0 10px;">Wpisuj oficjalne odczyty inflacji r/r dla kolejnych miesięcy (np. 4,7%). Dla miesięcy bez wpisu używana jest domyślna stopa CPI z paska powyżej.</p>
+          <form id="inflationForm" class="row-flex" style="gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+            <input id="infMonth" type="month" required style="width:155px;" />
+            <input id="infCpi" type="text" inputmode="decimal" placeholder="CPI r/r % (np. 4,7)" required style="width:150px;" />
+            <input id="infNote" type="text" placeholder="Notatka (opcjonalnie, np. GUS)" style="width:200px;" />
+            <button type="submit" class="btn btn-sm btn-primary">Zapisz odczyt</button>
+          </form>
+          <div id="inflationList" class="row-flex" style="gap:6px;flex-wrap:wrap;"></div>
+        </details>
       </div>
 
       <!-- 5. Collapsible Secondary Modules -->
@@ -1240,6 +1275,7 @@
           <button type="button" data-sub="plans" class="active">Plan kategorii</button>
           <button type="button" data-sub="rules">Reguły auto-kategorii</button>
           <button type="button" data-sub="fixed">Stałe miesięczne</button>
+          <button type="button" data-sub="couple">Para i PIN</button>
           <button type="button" data-sub="tools">Telefon (QR) i Kalkulator</button>
           <button type="button" data-sub="danger">Dane / Reset</button>
         </div>
@@ -1310,6 +1346,33 @@
               <p class="section-sub">Pamiętaj: w każdym polu kwoty możesz też wpisać np. <code>3x4,8</code> lub <code>12+8,5</code>.</p>
               <button type="button" id="toggleCalcBtn" class="btn">Otwórz kalkulator</button>
             </div>
+          </div>
+        </div>
+
+        <div id="set-couple" class="set-panel hidden space-y">
+          <div class="card card-pad space-y">
+            <h3 class="section-title">Tryb „Para” i bezpieczeństwo PIN</h3>
+            <p class="section-sub">Dodaj 2 profile (np. Osoba A i Osoba B), aby rozróżniać płatnika oraz dzielić wydatki na wspólne i prywatne. Opcjonalny PIN zabezpiecza dostęp w sieci Wi-Fi (--lan).</p>
+            <div class="row-flex" style="gap:16px;flex-wrap:wrap;">
+              <label class="row-flex" style="gap:6px;cursor:pointer;">
+                <input id="setCoupleModeChk" type="checkbox" />
+                <span>Włącz tryb Para (wspólny/prywatny + rozliczenie)</span>
+              </label>
+              <label class="row-flex" style="gap:6px;cursor:pointer;">
+                <input id="setLanPinChk" type="checkbox" />
+                <span>Wymagaj PIN (w trybie LAN i przy starcie)</span>
+              </label>
+            </div>
+          </div>
+          <div class="card card-pad space-y">
+            <h3 class="section-title">Profile użytkowników</h3>
+            <div id="setUsersList" class="space-y"></div>
+            <form id="addUserForm" class="row-flex" style="gap:8px;flex-wrap:wrap;padding-top:8px;border-top:1px solid var(--border-subtle);">
+              <input id="newUserName" type="text" placeholder="Imię (np. Ania)" required style="width:150px;" />
+              <input id="newUserPin" type="password" inputmode="numeric" maxlength="12" placeholder="PIN (opcjonalnie)" style="width:140px;" />
+              <input id="newUserColor" type="color" value="#3b82f6" style="width:46px;padding:2px;height:36px;" />
+              <button type="submit" class="btn btn-sm btn-primary">+ Dodaj / Zapisz profil</button>
+            </form>
           </div>
         </div>
 
@@ -1618,7 +1681,31 @@
 
   <div id="toastWrap" class="toast-wrap"></div>
 
+  <!-- MODAL: PIN LOCK / PROFILE SWITCH -->
+  <div id="pinLockModal" class="modal-backdrop hidden" style="z-index:9999;backdrop-filter:blur(6px);">
+    <div class="modal modal-sm">
+      <div class="modal-head">
+        <div>
+          <h2>Odblokuj budżet</h2>
+          <p id="pinLockSub">Podaj swój PIN, aby przejść do aplikacji.</p>
+        </div>
+        <button type="button" id="pinLockCloseBtn" class="btn btn-sm btn-icon hidden">✕</button>
+      </div>
+      <form id="pinLockForm" class="modal-body space-y">
+        <div>
+          <label class="field-label" for="pinLockInput">PIN</label>
+          <input id="pinLockInput" type="password" inputmode="numeric" autocomplete="off" placeholder="Wpisz PIN..." required autofocus />
+        </div>
+        <div id="pinQuickProfiles" class="row-flex" style="gap:6px;flex-wrap:wrap;"></div>
+        <div class="row-flex" style="justify-content:flex-end;">
+          <button type="submit" class="btn btn-primary">Odblokuj</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <script src="/qr.js"></script>
+  <script src="/js/utils.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

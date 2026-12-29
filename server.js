@@ -4,6 +4,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
+const crypto = require('node:crypto');
 const { exec } = require('node:child_process');
 
 const { BudgetDB } = require('./src/db');
@@ -28,7 +29,7 @@ const DB_PATH = dbArg ? path.resolve(dbArg.split('=')[1]) : path.join(DATA_DIR, 
 fs.mkdirSync(BACKUP_DIR, { recursive: true });
 const db = new BudgetDB(DB_PATH);
 
-let lastActiveMonth = '2026-06';
+let lastActiveMonth = db.getDefaultMonth();
 let lastBackupInfo = null;
 let backupTimer = null;
 
@@ -213,20 +214,88 @@ function serveStatic(req, res, pathname) {
 }
 
 let activePort = requestedPort;
+const sessions = new Map();
+
+function getSessionUser(req) {
+  const cookieHeader = String(req.headers.cookie || '');
+  const m = cookieHeader.match(/(?:^|;\s*)budzet_session=([a-f0-9]+)/i);
+  if (!m) return null;
+  return sessions.get(m[1]) || null;
+}
+
+function isAuthRequired() {
+  const pinSetting = db.getMeta('lan_pin_required', '0') === '1';
+  return (lanMode || pinSetting) && db.hasAnyPin();
+}
 
 async function handleApi(req, res, url) {
   const method = req.method;
   const p = url.pathname;
 
   try {
+    let m;
+    // Auth endpoints (always accessible)
+    if (method === 'GET' && p === '/api/auth/status') {
+      return sendJson(res, 200, {
+        authRequired: isAuthRequired(),
+        currentUser: getSessionUser(req),
+        users: db.getUsers(),
+        lanMode
+      });
+    }
+    if (method === 'POST' && p === '/api/auth/login') {
+      const body = await readJsonBody(req);
+      let user = null;
+      if (body.pin !== undefined && String(body.pin).trim() !== '') {
+        user = db.verifyPin(body.pin);
+        if (!user) return sendJson(res, 401, { error: 'Nieprawidłowy PIN.' });
+      } else if (body.userId && !isAuthRequired()) {
+        user = db.getUsers().find(u => u.id === Number(body.userId)) || null;
+        if (!user) return sendJson(res, 404, { error: 'Nie znaleziono profilu.' });
+      } else {
+        return sendJson(res, 400, { error: 'Podaj PIN.' });
+      }
+      const token = crypto.randomBytes(24).toString('hex');
+      sessions.set(token, { id: user.id, name: user.name, color: user.color });
+      res.setHeader('Set-Cookie', `budzet_session=${token}; HttpOnly; Path=/; SameSite=Lax`);
+      return sendJson(res, 200, { ok: true, user });
+    }
+    if (method === 'POST' && p === '/api/auth/logout') {
+      const cookieHeader = String(req.headers.cookie || '');
+      const m = cookieHeader.match(/(?:^|;\s*)budzet_session=([a-f0-9]+)/i);
+      if (m) sessions.delete(m[1]);
+      res.setHeader('Set-Cookie', 'budzet_session=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax');
+      return sendJson(res, 200, { ok: true });
+    }
+
+    const sessionUser = getSessionUser(req);
+    if (isAuthRequired() && !sessionUser) {
+      return sendJson(res, 401, { error: 'Wymagane logowanie PIN-em.', authRequired: true });
+    }
+
+    // Users / Couple profiles
+    if (method === 'POST' && p === '/api/users') {
+      const body = await readJsonBody(req);
+      const user = db.saveUser(body);
+      scheduleAutoBackup();
+      return sendJson(res, 201, user);
+    }
+    if ((m = p.match(/^\/api\/users\/(\d+)$/)) && method === 'DELETE') {
+      db.deleteUser(m[1]);
+      scheduleAutoBackup();
+      return sendJson(res, 200, { ok: true });
+    }
+
     // Bootstrap
     if (method === 'GET' && p === '/api/bootstrap') {
-      const month = url.searchParams.get('month') || lastActiveMonth;
+      const requestedMonth = url.searchParams.get('month');
+      const month = /^\d{4}-\d{2}$/.test(requestedMonth || '') ? requestedMonth : lastActiveMonth;
       const deposit = Number(url.searchParams.get('deposit') || 0);
       const mode = url.searchParams.get('mode') === 'full' ? 'full' : 'buy_only';
       const wrapper = url.searchParams.get('wrapper') || 'all';
-      if (/^\d{4}-\d{2}$/.test(month)) lastActiveMonth = month;
       const data = db.getBootstrap(month, deposit, mode, wrapper);
+      data.currentUser = sessionUser;
+      lastActiveMonth = data.month;
       const lanUrls = getLanUrls(activePort);
       data.server = {
         lanMode,
@@ -271,7 +340,6 @@ async function handleApi(req, res, url) {
       scheduleAutoBackup(body.month || lastActiveMonth);
       return sendJson(res, 200, resObj);
     }
-    let m;
     if ((m = p.match(/^\/api\/expenses\/(\d+)$/))) {
       if (method === 'PUT') {
         const body = await readJsonBody(req);
@@ -521,6 +589,19 @@ async function handleApi(req, res, url) {
     }
     if ((m = p.match(/^\/api\/investments\/snapshots\/(\d+)$/)) && method === 'DELETE') {
       db.deleteSnapshot(m[1]);
+      scheduleAutoBackup();
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // Monthly Inflation (offline CPI readings)
+    if (method === 'POST' && p === '/api/inflation') {
+      const body = await readJsonBody(req);
+      db.upsertMonthlyInflation(body);
+      scheduleAutoBackup();
+      return sendJson(res, 201, { ok: true });
+    }
+    if ((m = p.match(/^\/api\/inflation\/(\d{4}-\d{2})$/)) && method === 'DELETE') {
+      db.deleteMonthlyInflation(m[1]);
       scheduleAutoBackup();
       return sendJson(res, 200, { ok: true });
     }

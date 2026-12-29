@@ -4,7 +4,7 @@
   // --- APP STATE ---
   let data = null;
   let activeTab = 'wydatki';
-  let activeMonth = '2026-06';
+  let activeMonth = '';
   let expFwnFilter = 'all';
   let expViewMode = 'list';
   let expMergeDupes = true;
@@ -14,10 +14,12 @@
   let expDateFrom = '';
   let expDateTo = '';
   let rangeExpensesCache = null;
-  let popoverYear = 2026;
+  let popoverYear = new Date().getFullYear();
   let invDeposit = 0;
   let invMode = 'buy_only';
   let invWrapperFilter = 'all';
+  let invGroupByName = false;
+  let expandedAssetGroups = new Set();
   let assetModalWrapper = 'standard';
   let assetModalColor = '#1e3a5f';
   let editingAssetId = null;
@@ -34,139 +36,21 @@
   let xlsxState = { useLocalFile: false, contentBase64: null, preview: null };
   let lastAmountInput = null;
 
-  // --- SAFE MATH EXPRESSION PARSER (NO eval) ---
-  function evaluateMathExpr(raw) {
-    if (raw === null || raw === undefined) return { error: 'empty' };
-    let s = String(raw).trim()
-      .replace(/zł|PLN|pln/g, '')
-      .replace(/\u00A0|\s+/g, '')
-      .replace(/,/g, '.')
-      .replace(/[xX×]/g, '*')
-      .replace(/÷/g, '/');
-    if (!s) return { error: 'empty' };
-    if (!/^[0-9+\-*/().]+$/.test(s)) return { error: 'Niedozwolony znak' };
-
-    const isExpr = /[+\-*/()]/.test(s.replace(/^-/, ''));
-    let multiplyInfo = null;
-    const mulMatch = s.match(/^(\d+(?:\.\d+)?)\*(\d+(?:\.\d+)?)$/);
-    if (mulMatch) {
-      const a = Number(mulMatch[1]), b = Number(mulMatch[2]);
-      if (Number.isInteger(a) && a >= 2 && a <= 999) {
-        multiplyInfo = { qty: a, unitPrice: Math.round(b * 100) / 100 };
-      } else if (Number.isInteger(b) && b >= 2 && b <= 999) {
-        multiplyInfo = { qty: b, unitPrice: Math.round(a * 100) / 100 };
-      }
-    }
-
-    let pos = 0;
-    const peek = () => s[pos];
-    const parseExpr = () => {
-      let left = parseTerm();
-      while (peek() === '+' || peek() === '-') {
-        const op = s[pos++];
-        const right = parseTerm();
-        left = op === '+' ? left + right : left - right;
-      }
-      return left;
-    };
-    const parseTerm = () => {
-      let left = parseFactor();
-      while (peek() === '*' || peek() === '/') {
-        const op = s[pos++];
-        const right = parseFactor();
-        if (op === '/') {
-          if (right === 0) throw new Error('Dzielenie przez zero');
-          left = left / right;
-        } else {
-          left = left * right;
-        }
-      }
-      return left;
-    };
-    const parseFactor = () => {
-      if (peek() === '+') { pos++; return parseFactor(); }
-      if (peek() === '-') { pos++; return -parseFactor(); }
-      if (peek() === '(') {
-        pos++;
-        const v = parseExpr();
-        if (peek() !== ')') throw new Error('Brakuje nawiasu zamykającego');
-        pos++;
-        return v;
-      }
-      const start = pos;
-      let dotSeen = false;
-      while (pos < s.length && ((s[pos] >= '0' && s[pos] <= '9') || s[pos] === '.')) {
-        if (s[pos] === '.') {
-          if (dotSeen) throw new Error('Niepoprawna liczba');
-          dotSeen = true;
-        }
-        pos++;
-      }
-      if (pos === start) throw new Error('Niepoprawne wyrażenie');
-      const num = parseFloat(s.slice(start, pos));
-      if (!Number.isFinite(num)) throw new Error('Niepoprawna liczba');
-      return num;
-    };
-
-    try {
-      const val = parseExpr();
-      if (pos !== s.length || !Number.isFinite(val)) return { error: 'Niepoprawne wyrażenie' };
-      return { value: Math.round(val * 100) / 100, isExpr, multiplyInfo };
-    } catch (err) {
-      return { error: err.message || 'Niepoprawne wyrażenie' };
-    }
-  }
-
-  function flashSaved(el) {
-    if (!el) return;
-    el.classList.remove('saved-flash');
-    void el.offsetWidth;
-    el.classList.add('saved-flash');
-    setTimeout(() => el.classList.remove('saved-flash'), 900);
-  }
-
-  // --- HELPERS ---
-  const $ = (id) => document.getElementById(id);
-
-  function fmtPln(val) {
-    const num = Number(val || 0);
-    const sign = num < 0 ? '-' : '';
-    const fixed = Math.abs(num).toFixed(2);
-    const [intPart, decPart] = fixed.split('.');
-    const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, '\u00A0');
-    return `${sign}${grouped},${decPart}\u00A0zł`;
-  }
-
-  function fmtPct(val) {
-    return Number(val || 0).toLocaleString('pl-PL', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + '%';
-  }
-
-  function parseNum(str) {
-    const res = evaluateMathExpr(str);
-    return res.error ? NaN : res.value;
-  }
-
-  function esc(str) {
-    return String(str === null || str === undefined ? '' : str)
-      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-  }
-
-  function hexRgba(hex, a) {
-    const c = (hex || '#64748b').replace('#', '');
-    if (c.length !== 6) return `rgba(100,116,139,${a})`;
-    const r = parseInt(c.slice(0, 2), 16);
-    const g = parseInt(c.slice(2, 4), 16);
-    const b = parseInt(c.slice(4, 6), 16);
-    return `rgba(${r},${g},${b},${a})`;
-  }
-
-  function pillHtml(name, color) {
-    return `<span class="pill">
-      <span class="pill-dot" style="background:${color || '#64748b'};"></span>
-      <span>${esc(name)}</span>
-    </span>`;
-  }
+  const {
+    evaluateMathExpr,
+    flashSaved,
+    $,
+    fmtPln,
+    fmtPct,
+    parseNum,
+    esc,
+    hexRgba,
+    pillHtml,
+    currentCalendarMonth,
+    shiftMonthKey,
+    wrapperLabel,
+    defaultDateForMonth
+  } = window.BudzetUtils;
 
   function toast(msg, type = 'ok', undoFn = null) {
     const wrap = $('toastWrap');
@@ -201,8 +85,44 @@
       body: opts.body && typeof opts.body !== 'string' ? JSON.stringify(opts.body) : opts.body
     });
     const json = await res.json().catch(() => ({}));
+    if (res.status === 401 && json.authRequired) {
+      openPinModal(true);
+      throw new Error(json.error || 'Wymagane logowanie PIN-em.');
+    }
     if (!res.ok) throw new Error(json.error || `Błąd serwera (${res.status})`);
     return json;
+  }
+
+  function openPinModal(locked = false) {
+    const modal = $('pinLockModal');
+    if (!modal) return;
+    $('pinLockCloseBtn').classList.toggle('hidden', locked);
+    $('pinLockSub').textContent = locked
+      ? 'Dostęp chroniony PIN-em. Podaj PIN swojego profilu.'
+      : 'Podaj PIN lub wybierz profil poniżej.';
+    $('pinLockInput').value = '';
+    modal.classList.remove('hidden');
+    setTimeout(() => $('pinLockInput').focus(), 50);
+
+    const qp = $('pinQuickProfiles');
+    if (qp && data && Array.isArray(data.users) && !locked) {
+      qp.innerHTML = data.users.map(u =>
+        `<button type="button" class="btn btn-sm quick-switch-user" data-id="${u.id}" data-has-pin="${u.hasPin ? '1' : '0'}">${pillHtml(u.name, u.color)}</button>`
+      ).join('');
+      qp.querySelectorAll('.quick-switch-user').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          if (btn.dataset.hasPin === '1') {
+            $('pinLockInput').focus();
+            return toast('Ten profil ma PIN — wpisz go powyżej.');
+          }
+          await api('/api/auth/login', { method: 'POST', body: { userId: Number(btn.dataset.id) } });
+          modal.classList.add('hidden');
+          await reload();
+        });
+      });
+    } else if (qp) {
+      qp.innerHTML = '';
+    }
   }
 
   function buildCatOptions(selectedId = '', includeEmptyLabel = null) {
@@ -312,36 +232,15 @@
     });
   }
 
-  function currentCalendarMonth() {
-    const now = new Date();
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-  }
-
-  function shiftMonthKey(ym, delta) {
-    const [yStr, mStr] = String(ym || currentCalendarMonth()).split('-');
-    const d = new Date(Date.UTC(Number(yStr), Number(mStr) - 1 + delta, 1));
-    return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
-  }
-
-  function wrapperLabel(w) {
-    if (w === 'ike') return 'IKE · 0%';
-    if (w === 'ikze') return 'IKZE · 0%';
-    if (w === 'oki') return 'OKI · przyszłe';
-    return 'Zwykłe';
-  }
-
-  function defaultDateForMonth(month) {
-    const now = new Date();
-    const ymNow = currentCalendarMonth();
-    if (month === ymNow) {
-      return `${month}-${String(now.getDate()).padStart(2, '0')}`;
-    }
-    return `${month}-15`;
-  }
-
   // --- LOAD DATA ---
   async function reload() {
-    data = await api(`/api/bootstrap?month=${encodeURIComponent(activeMonth)}&deposit=${encodeURIComponent(invDeposit)}&mode=${encodeURIComponent(invMode)}&wrapper=${encodeURIComponent(invWrapperFilter)}`);
+    const params = new URLSearchParams({
+      deposit: String(invDeposit),
+      mode: invMode,
+      wrapper: invWrapperFilter
+    });
+    if (activeMonth) params.set('month', activeMonth);
+    data = await api(`/api/bootstrap?${params.toString()}`);
     activeMonth = data.month;
     renderAll();
   }
@@ -361,6 +260,16 @@
     renderGlobalPeriodBar();
 
     $('demoBanner').classList.toggle('hidden', !data.isDemo);
+
+    const profBtn = $('activeProfileBtn');
+    if (profBtn) {
+      const users = data.users || [];
+      profBtn.classList.toggle('hidden', users.length === 0);
+      if (users.length > 0) {
+        const cur = data.currentUser || users[0];
+        profBtn.innerHTML = pillHtml(cur.name, cur.color);
+      }
+    }
 
     document.querySelectorAll('.tab-btn').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.tab === activeTab);
@@ -497,7 +406,67 @@
   }
 
   // --- RENDER TAB 1: WYDATKI ---
+  function renderAnomaliesBanner() {
+    const box = $('budgetAnomaliesBanner');
+    if (!box) return;
+    const list = data.anomalies || [];
+    box.classList.toggle('hidden', list.length === 0);
+    if (!list.length) return;
+    box.innerHTML = `
+      <div class="row-flex" style="gap:8px;flex-wrap:wrap;align-items:center;">
+        <strong>⚠ Alerty wydatków:</strong>
+        ${list.map(a => {
+          const parts = [];
+          if (a.diffPct !== null && a.diffPct >= 25) parts.push(`+${a.diffPct.toFixed(0)}% vs śr. 6 mies. (${fmtPln(a.avg6)})`);
+          if (a.yoyPct !== null && a.yoyPct >= 30) parts.push(`+${a.yoyPct.toFixed(0)}% r/r`);
+          return `<span class="tag tag-fwn" title="Wydano ${fmtPln(a.spent)}">${esc(a.category_name)}: ${parts.join(' · ')}</span>`;
+        }).join('')}
+      </div>
+    `;
+  }
+
+  function renderCoupleUI() {
+    const users = data.users || [];
+    const showCouple = !!(data.coupleMode || users.length >= 2);
+    const qaRow = $('qaCoupleRow');
+    if (qaRow) {
+      qaRow.classList.toggle('hidden', !showCouple || users.length === 0);
+      if (showCouple && users.length > 0) {
+        const prev = $('qaOwner').value;
+        const defId = (data.currentUser && data.currentUser.id) || (users[0] && users[0].id);
+        $('qaOwner').innerHTML = users.map(u => `<option value="${u.id}">${esc(u.name)}</option>`).join('');
+        $('qaOwner').value = prev && users.some(u => String(u.id) === String(prev)) ? prev : String(defId);
+      }
+    }
+    const card = $('coupleSettlementCard');
+    if (card) {
+      const cs = data.coupleSettlement;
+      card.classList.toggle('hidden', !showCouple || !cs);
+      if (showCouple && cs) {
+        const [u1, u2] = cs.users;
+        card.innerHTML = `
+          <div class="row-flex" style="justify-content:space-between;flex-wrap:wrap;gap:10px;">
+            <div>
+              <strong>Rozliczenie pary (${esc(data.summary.label)})</strong>
+              <span class="muted" style="font-size:12px;margin-left:8px;">Wspólne: ${fmtPln(cs.sharedTotal)}</span>
+            </div>
+            <div class="row-flex" style="gap:10px;flex-wrap:wrap;font-size:12.5px;">
+              <span>${pillHtml(u1.name, u1.color)} wsp.: <strong>${fmtPln(u1.paidShared)}</strong> (pryw.: ${fmtPln(u1.paidPrivate)})</span>
+              <span>${pillHtml(u2.name, u2.color)} wsp.: <strong>${fmtPln(u2.paidShared)}</strong> (pryw.: ${fmtPln(u2.paidPrivate)})</span>
+            </div>
+            <div class="row-flex" style="gap:8px;flex-wrap:wrap;">
+              <span class="tag tag-ok">50/50: ${esc(cs.split5050.text)}${cs.split5050.amount > 0 ? ` (${fmtPln(cs.split5050.amount)})` : ''}</span>
+              <span class="tag tag-muted" title="Udział przychodów: ${cs.ratio1Pct}% / ${(100 - cs.ratio1Pct).toFixed(1)}%">Proporcjonalnie: ${esc(cs.splitProportional.text)}${cs.splitProportional.amount > 0 ? ` (${fmtPln(cs.splitProportional.amount)})` : ''}</span>
+            </div>
+          </div>
+        `;
+      }
+    }
+  }
+
   function renderWydatki() {
+    renderCoupleUI();
+    renderAnomaliesBanner();
     const s = data.summary;
     const qaIso = getDatePlInput('qaDate');
     if (!qaIso || !qaIso.startsWith(activeMonth)) {
@@ -1104,6 +1073,7 @@
 
     document.querySelectorAll('#invWrapperSeg button').forEach(b => b.classList.toggle('active', b.dataset.val === invWrapperFilter));
     document.querySelectorAll('#invModeSeg button').forEach(b => b.classList.toggle('active', b.dataset.val === invMode));
+    document.querySelectorAll('#invGroupSeg button').forEach(b => b.classList.toggle('active', b.dataset.val === (invGroupByName ? 'grouped' : 'split')));
     $('invCpiInput').value = String(inv.settings.cpi_annual).replace('.', ',');
     $('invBandInput').value = String(inv.settings.rebalance_band_pp).replace('.', ',');
 
@@ -1155,6 +1125,23 @@
       `;
     }).join('');
 
+    const taxBar = $('invTaxOptBar');
+    if (taxBar && inv.taxOptimization) {
+      const tx = inv.taxOptimization;
+      taxBar.classList.remove('hidden');
+      taxBar.innerHTML = `
+        <div class="row-flex" style="gap:10px;flex-wrap:wrap;justify-content:space-between;">
+          <div>
+            <strong>Optymalizacja podatkowa IKE / IKZE:</strong> ${esc(tx.advice)}
+          </div>
+          <div class="row-flex" style="gap:8px;">
+            <span class="tag tag-ok">Chroniony Belka: ${fmtPln(tx.belkaSavedPln)}</span>
+            ${tx.potentialBelkaPln > 0 ? `<span class="tag tag-muted">Potencjalny Belka (Zwykłe): ${fmtPln(tx.potentialBelkaPln)}</span>` : ''}
+          </div>
+        </div>
+      `;
+    }
+
     const sumW = inv.totals.target_weight;
     const warn = $('invWeightWarn');
     warn.classList.toggle('hidden', inv.assets.length === 0 || Math.abs(sumW - 100) < 0.05);
@@ -1179,15 +1166,15 @@
       const emptyBtn = $('invEmptyAddAssetBtn');
       if (emptyBtn) emptyBtn.addEventListener('click', () => openAssetModal(null));
     } else {
-      $('invTableBody').innerHTML = inv.assets.map(a => {
+      const renderSingleAssetRow = (a, isSubRow = false) => {
         const actClass = a.action === 'KUP' ? 'tag-ok' : a.action === 'SPRZEDAJ' ? 'tag-bad' : 'tag-muted';
         const retCls = valClass(a.return_pln);
         const trCls = valClass(a.trade_amount);
         const devSign = a.weight_deviation > 0.05 ? '+' : '';
         return `
-          <tr data-asset-id="${a.id}">
+          <tr data-asset-id="${a.id}" class="${isSubRow ? 'inv-sub-row' : ''}" style="${isSubRow ? 'background:rgba(148,163,184,0.06);' : ''}">
             <td>
-              <div class="inv-asset-cell">
+              <div class="inv-asset-cell" style="${isSubRow ? 'padding-left:18px;' : ''}">
                 <div class="row-flex" style="gap:6px;flex-wrap:nowrap;">
                   <span class="pill-dot" style="background:${a.color || '#3b82f6'};"></span>
                   <span class="inv-asset-name">${esc(a.name)}</span>
@@ -1220,7 +1207,117 @@
             <td class="center"><button type="button" class="btn btn-danger-ghost del-asset-btn" data-id="${a.id}" title="Usuń klasę aktywów" aria-label="Usuń klasę aktywów" style="padding:3px 6px;">×</button></td>
           </tr>
         `;
-      }).join('');
+      };
+
+      if (!invGroupByName) {
+        $('invTableBody').innerHTML = inv.assets.map(a => renderSingleAssetRow(a, false)).join('');
+      } else {
+        const round2 = n => Math.round((Number(n) || 0) * 100) / 100;
+        const groupsMap = new Map();
+        for (const a of inv.assets) {
+          const key = String(a.name || '').trim().toLowerCase();
+          if (!groupsMap.has(key)) {
+            groupsMap.set(key, {
+              key,
+              name: String(a.name || '').trim(),
+              color: a.color || '#3b82f6',
+              sources: [],
+              accounts: [],
+              contributed_total: 0,
+              contributed_quarter: 0,
+              current_value: 0,
+              target_weight: 0
+            });
+          }
+          const g = groupsMap.get(key);
+          g.sources.push(a);
+          if (!g.accounts.includes(a.account_wrapper)) g.accounts.push(a.account_wrapper);
+          g.contributed_total = round2(g.contributed_total + a.contributed_total);
+          g.contributed_quarter = round2(g.contributed_quarter + a.contributed_quarter);
+          g.current_value = round2(g.current_value + a.current_value);
+          g.target_weight = round2(g.target_weight + a.target_weight);
+        }
+        const groups = Array.from(groupsMap.values());
+        const safeDep = round2(Math.max(0, Number(inv.deposit) || 0));
+        const totCur = round2(groups.reduce((s, g) => s + g.current_value, 0));
+        const totW = round2(groups.reduce((s, g) => s + g.target_weight, 0));
+        const totAfter = round2(totCur + safeDep);
+        const rawG = groups.map(g => {
+          const frac = totW > 0 ? g.target_weight / totW : 0;
+          const targetVal = totAfter * frac;
+          return { g, rawDiff: targetVal - g.current_value };
+        });
+        const trades = new Array(groups.length).fill(0);
+        if (invMode === 'full') {
+          rawG.forEach((it, i) => { trades[i] = round2(it.rawDiff); });
+        } else if (safeDep > 0) {
+          const pos = rawG.map((it, i) => ({ i, need: Math.max(0, it.rawDiff) })).filter(x => x.need > 0);
+          const sumNeed = pos.reduce((s, x) => s + x.need, 0);
+          if (sumNeed > 0) pos.forEach(p => { trades[p.i] = round2(safeDep * (p.need / sumNeed)); });
+          else if (totW > 0) groups.forEach((g, i) => { trades[i] = round2(safeDep * (g.target_weight / totW)); });
+          const res = round2(safeDep - round2(trades.reduce((s, v) => s + v, 0)));
+          if (Math.abs(res) > 0 && trades.length > 0) {
+            let maxI = 0;
+            for (let i = 1; i < trades.length; i++) if (trades[i] > trades[maxI]) maxI = i;
+            trades[maxI] = round2(trades[maxI] + res);
+          }
+        }
+        const bandPp = inv.settings.rebalance_band_pp;
+
+        $('invTableBody').innerHTML = groups.map((g, idx) => {
+          if (g.sources.length === 1) return renderSingleAssetRow(g.sources[0], false);
+          const trade = trades[idx];
+          const valAfter = round2(g.current_value + trade);
+          const retPln = round2(g.current_value - g.contributed_total);
+          const retPct = g.contributed_total > 0 ? round2((retPln / g.contributed_total) * 100) : 0;
+          const wAfter = totAfter > 0 ? round2((valAfter / totAfter) * 100) : 0;
+          const wDev = round2(wAfter - g.target_weight);
+          const outBand = Math.abs(wDev) >= bandPp;
+          const action = trade > 0.5 ? 'KUP' : trade < -0.5 ? 'SPRZEDAJ' : 'TRZYMAJ';
+          const actClass = action === 'KUP' ? 'tag-ok' : action === 'SPRZEDAJ' ? 'tag-bad' : 'tag-muted';
+          const retCls = valClass(retPln);
+          const trCls = valClass(trade);
+          const devSign = wDev > 0.05 ? '+' : '';
+          const isExpanded = expandedAssetGroups.has(g.key);
+
+          const groupRow = `
+            <tr data-group-key="${esc(g.key)}">
+              <td>
+                <div class="inv-asset-cell">
+                  <div class="row-flex" style="gap:6px;flex-wrap:nowrap;">
+                    <span class="pill-dot" style="background:${g.color};"></span>
+                    <span class="inv-asset-name">${esc(g.name)}</span>
+                    <span class="tag tag-muted" style="font-size:10px;padding:1px 5px;">${g.sources.length} źródła</span>
+                  </div>
+                  <div class="wrapper-row">
+                    ${g.accounts.map(w => `<span class="wrapper-badge ${w}">${wrapperLabel(w)}</span>`).join('')}
+                    <button type="button" class="btn-link-xs toggle-asset-group-btn" data-key="${esc(g.key)}">${isExpanded ? 'Zwiń składowe' : 'Rozwiń składowe'}</button>
+                  </div>
+                </div>
+              </td>
+              <td class="num muted">${fmtPln(g.contributed_total)}</td>
+              <td class="num muted">${fmtPln(g.contributed_quarter)}</td>
+              <td class="num font-bold">${fmtPln(g.current_value)}</td>
+              <td class="num font-bold">${fmtPln(valAfter)}</td>
+              <td class="num ${retCls}" style="line-height:1.25;">
+                <strong>${g.contributed_total > 0 ? fmtSignPct(retPct) : '—'}</strong><br/>
+                <span style="font-size:11px;">${fmtSignPln(retPln)}</span>
+              </td>
+              <td class="num">${fmtPct(wAfter)}</td>
+              <td class="num">${fmtPct(g.target_weight)}</td>
+              <td class="num ${outBand ? 'band-alert' : 'muted'}" title="${outBand ? 'Poza korytarzem rebalancingu!' : 'W normie'}">
+                ${Math.abs(wDev) < 0.05 ? '0,0' : `${devSign}${wDev.toFixed(1).replace('.', ',')}`}${outBand ? ' !' : ''}
+              </td>
+              <td class="num" style="line-height:1.35;">
+                <span class="font-bold ${trCls}">${Math.abs(trade) < 0.005 ? '0,00\u00A0zł' : fmtSignPln(trade)}</span><br/>
+                <span class="tag ${actClass}" style="margin-top:2px;">${action}</span>
+              </td>
+              <td class="center muted" title="Rozwiń składowe, aby edytować lub usunąć pojedynczą pozycję">Σ</td>
+            </tr>
+          `;
+          return groupRow + (isExpanded ? g.sources.map(s => renderSingleAssetRow(s, true)).join('') : '');
+        }).join('');
+      }
     }
 
     const t = inv.totals;
@@ -1299,6 +1396,15 @@
         `).join('');
       }
     }
+
+    document.querySelectorAll('.toggle-asset-group-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const k = btn.dataset.key;
+        if (expandedAssetGroups.has(k)) expandedAssetGroups.delete(k);
+        else expandedAssetGroups.add(k);
+        renderInvestments();
+      });
+    });
 
     document.querySelectorAll('.del-asset-btn').forEach(btn => {
       btn.addEventListener('click', async () => {
@@ -1399,6 +1505,7 @@
     };
 
     const valPts = snaps.map((s, i) => `${xAt(i).toFixed(1)},${yAt(s.total_value).toFixed(1)}`).join(' ');
+    const realPts = snaps.map((s, i) => `${xAt(i).toFixed(1)},${yAt(s.real_value ?? s.total_value).toFixed(1)}`).join(' ');
     const conPts = snaps.map((s, i) => `${xAt(i).toFixed(1)},${yAt(s.total_contributed).toFixed(1)}`).join(' ');
     const baseLineY = H - padB;
     const areaPts = `${xAt(0).toFixed(1)},${baseLineY.toFixed(1)} ${valPts} ${xAt(snaps.length - 1).toFixed(1)},${baseLineY.toFixed(1)}`;
@@ -1419,17 +1526,33 @@
     }).join('');
 
     const dots = snaps.map((s, i) =>
-      `<circle cx="${xAt(i).toFixed(1)}" cy="${yAt(s.total_value).toFixed(1)}" r="4" fill="var(--chart-1)" stroke="var(--surface)" stroke-width="1.5"><title>${esc(fmtX(s.month))}: wartość ${fmtPln(s.total_value)} · wkład ${fmtPln(s.total_contributed)}</title></circle>`
+      `<circle cx="${xAt(i).toFixed(1)}" cy="${yAt(s.total_value).toFixed(1)}" r="4" fill="var(--chart-1)" stroke="var(--surface)" stroke-width="1.5"><title>${esc(fmtX(s.month))}: nom. ${fmtPln(s.total_value)} · realna ${fmtPln(s.real_value ?? s.total_value)} · wkład ${fmtPln(s.total_contributed)}</title></circle>`
     ).join('');
 
-    box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Wykres wartości portfela względem wkładu własnego">
+    box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Wykres wartości portfela względem wkładu własnego i inflacji">
       ${gridLines}
       <polygon points="${areaPts}" fill="var(--chart-1)" fill-opacity="0.08"/>
       <polyline points="${conPts}" fill="none" stroke="var(--text-muted)" stroke-width="2" stroke-dasharray="5,4"/>
+      <polyline points="${realPts}" fill="none" stroke="var(--success)" stroke-width="2" stroke-dasharray="3,3"/>
       <polyline points="${valPts}" fill="none" stroke="var(--chart-1)" stroke-width="2.5"/>
       ${dots}
       ${labels}
     </svg>`;
+
+    const infList = $('inflationList');
+    if (infList) {
+      const rows = (data.investments.inflationMonthly || []);
+      infList.innerHTML = rows.length
+        ? rows.map(r => `<span class="tag tag-muted">${esc(r.month)}: ${Number(r.cpi_yoy_pct).toFixed(1).replace('.', ',')}%${r.note ? ` (${esc(r.note)})` : ''} <button type="button" class="btn-link-xs del-inf-btn" data-month="${esc(r.month)}" style="margin-left:4px;color:var(--danger);">×</button></span>`).join('')
+        : '<span class="muted" style="font-size:12px;">Brak własnych odczytów — używana jest domyślna stopa CPI z paska powyżej.</span>';
+      infList.querySelectorAll('.del-inf-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          await api(`/api/inflation/${encodeURIComponent(btn.dataset.month)}`, { method: 'DELETE' });
+          toast('Usunięto odczyt inflacji.');
+          await reload();
+        });
+      });
+    }
   }
 
   // --- RENDER TAB 4: PRZYCHODY ---
@@ -2057,6 +2180,31 @@
     });
 
     $('pathsInfoBox').innerHTML = `Baza danych SQLite: ${esc(data.server.dbPath)}<br/>Folder backupów .xlsx: ${esc(data.server.backupDir)}`;
+
+    if ($('setCoupleModeChk')) $('setCoupleModeChk').checked = !!data.coupleMode;
+    if ($('setLanPinChk')) $('setLanPinChk').checked = !!data.lanPinRequired;
+    const uList = $('setUsersList');
+    if (uList) {
+      const users = data.users || [];
+      uList.innerHTML = users.length
+        ? users.map(u => `
+            <div class="row-flex" style="justify-content:space-between;padding:6px 8px;border:1px solid var(--border-subtle);border-radius:8px;">
+              <div class="row-flex" style="gap:8px;">
+                ${pillHtml(u.name, u.color)}
+                <span class="tag ${u.hasPin ? 'tag-ok' : 'tag-muted'}">${u.hasPin ? 'PIN ustawiony' : 'Bez PIN'}</span>
+              </div>
+              <button type="button" class="btn btn-sm btn-danger-ghost del-user-btn" data-id="${u.id}">Usuń</button>
+            </div>
+          `).join('')
+        : '<span class="muted" style="font-size:12.5px;">Brak profili. Dodaj 1 lub 2 osoby poniżej.</span>';
+      uList.querySelectorAll('.del-user-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          await api(`/api/users/${btn.dataset.id}`, { method: 'DELETE' });
+          await reload();
+          renderSettingsModal();
+        });
+      });
+    }
   }
 
   // --- PHONE MODAL ---
@@ -2392,6 +2540,8 @@
       if (!qaDateIso) return toast('Wpisz poprawną datę w formacie dd/mm/rrrr.', 'err');
       const catId = Number($('qaCategory').value);
       const isFwn = $('qaFwn').checked;
+      const ownerId = ($('qaCoupleRow') && !$('qaCoupleRow').classList.contains('hidden') && $('qaOwner').value) ? Number($('qaOwner').value) : null;
+      const isShared = ($('qaShared') && $('qaCoupleRow') && !$('qaCoupleRow').classList.contains('hidden')) ? $('qaShared').checked : true;
       try {
         await api('/api/expenses', {
           method: 'POST',
@@ -2401,7 +2551,9 @@
             description: desc,
             amount: exprRes.value,
             category_id: catId,
-            is_fwn: isFwn
+            is_fwn: isFwn,
+            owner_id: ownerId,
+            is_shared: isShared
           }
         });
         $('qaAmount').value = '';
@@ -2600,6 +2752,9 @@
     document.querySelectorAll('#invWrapperSeg button').forEach(btn => {
       btn.addEventListener('click', () => { invWrapperFilter = btn.dataset.val; reload(); });
     });
+    document.querySelectorAll('#invGroupSeg button').forEach(btn => {
+      btn.addEventListener('click', () => { invGroupByName = btn.dataset.val === 'grouped'; renderInvestments(); });
+    });
     $('invCpiInput').addEventListener('change', async e => {
       const v = parseNum(e.target.value);
       if (Number.isNaN(v) || v < 0) return;
@@ -2614,6 +2769,18 @@
       flashSaved(e.target);
       await reload();
     });
+    if ($('inflationForm')) {
+      $('inflationForm').addEventListener('submit', async e => {
+        e.preventDefault();
+        const month = $('infMonth').value;
+        const cpi = parseNum($('infCpi').value);
+        if (!month || Number.isNaN(cpi)) return toast('Podaj miesiąc i poprawną wartość CPI %.', 'err');
+        await api('/api/inflation', { method: 'POST', body: { month, cpi_yoy_pct: cpi, note: $('infNote').value.trim() } });
+        $('infCpi').value = ''; $('infNote').value = '';
+        toast('Zapisano odczyt inflacji.');
+        await reload();
+      });
+    }
     // Prevent action buttons inside collapsible <summary> from toggling the panel
     document.querySelectorAll('.collapsible-summary button').forEach(btn => {
       btn.addEventListener('click', (e) => {
@@ -2990,6 +3157,55 @@
       toast('Dane wyczyszczone — gotowe do wpisania własnego budżetu.');
       await reload();
     });
+
+    if ($('activeProfileBtn')) {
+      $('activeProfileBtn').addEventListener('click', () => openPinModal(false));
+    }
+    if ($('pinLockCloseBtn')) {
+      $('pinLockCloseBtn').addEventListener('click', () => $('pinLockModal').classList.add('hidden'));
+    }
+    if ($('pinLockForm')) {
+      $('pinLockForm').addEventListener('submit', async e => {
+        e.preventDefault();
+        const pin = $('pinLockInput').value.trim();
+        if (!pin) return;
+        try {
+          await api('/api/auth/login', { method: 'POST', body: { pin } });
+          $('pinLockModal').classList.add('hidden');
+          toast('Odblokowano.');
+          await reload();
+        } catch (err) { toast(err.message, 'err'); }
+      });
+    }
+    if ($('setCoupleModeChk')) {
+      $('setCoupleModeChk').addEventListener('change', async e => {
+        await api('/api/meta-settings', { method: 'PUT', body: { couple_mode: e.target.checked } });
+        await reload();
+      });
+    }
+    if ($('setLanPinChk')) {
+      $('setLanPinChk').addEventListener('change', async e => {
+        await api('/api/meta-settings', { method: 'PUT', body: { lan_pin_required: e.target.checked } });
+        await reload();
+      });
+    }
+    if ($('addUserForm')) {
+      $('addUserForm').addEventListener('submit', async e => {
+        e.preventDefault();
+        await api('/api/users', {
+          method: 'POST',
+          body: {
+            name: $('newUserName').value.trim(),
+            pin: $('newUserPin').value.trim() || undefined,
+            color: $('newUserColor').value
+          }
+        });
+        $('newUserName').value = ''; $('newUserPin').value = '';
+        toast('Zapisano profil.');
+        await reload();
+        renderSettingsModal();
+      });
+    }
   }
 
   // --- BOOT ---
