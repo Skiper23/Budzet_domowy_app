@@ -242,6 +242,11 @@
           <div class="row-flex" style="flex:1;min-width:220px;">
             <input id="expSearch" type="text" placeholder="Szukaj w uzasadnieniach lub kategoriach..." style="max-width:260px;" />
             <select id="expCatFilter" style="max-width:210px;"></select>
+            <select id="expSortSelect" style="max-width:205px;" title="Kolejność wyświetlania wydatków">
+              <option value="date_desc">Sortuj: Najnowsze</option>
+              <option value="amount_desc">Sortuj: Największy wydatek</option>
+              <option value="amount_asc">Sortuj: Najmniejszy wydatek</option>
+            </select>
           </div>
           <div class="row-flex">
             <button type="button" id="toggleDateRangeBtn" class="btn btn-sm">Zakres dat</button>

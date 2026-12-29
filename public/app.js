@@ -11,6 +11,7 @@
   let expandedExpGroups = new Set();
   let expSearch = '';
   let expCatFilter = '';
+  let expSort = 'date_desc';
   let expDateFrom = '';
   let expDateTo = '';
   let rangeExpensesCache = null;
@@ -380,9 +381,9 @@
     return order.map(k => map.get(k));
   }
 
-  function renderSingleExpenseRowHtml(e, isSubRow = false) {
+  function renderSingleExpenseRowHtml(e, isSubRow = false, catAlert = null) {
     return `
-      <tr class="${isSubRow ? 'exp-sub-row' : ''}">
+      <tr class="${isSubRow ? 'exp-sub-row' : ''}" style="${alertRowStyle(catAlert)}">
         <td style="white-space:nowrap;">
           <input type="text" class="exp-date-edit" inputmode="numeric" maxlength="10" placeholder="dd/mm/rrrr" data-id="${e.id}" value="${esc(fmtDatePl(e.date))}" title="Kliknij, aby zmienić datę wydatku (dd/mm/rrrr)" />
         </td>
@@ -392,7 +393,7 @@
             ${e.split_group_id ? '<span class="tag tag-split" title="Część podzielonego paragonu">Podzielony</span>' : ''}
           </div>
         </td>
-        <td>${pillHtml(e.category_name, e.category_color)}</td>
+        <td><div class="row-flex" style="gap:5px;flex-wrap:wrap;">${pillHtml(e.category_name, e.category_color)}${isSubRow ? '' : alertBadgeHtml(catAlert)}</div></td>
         <td class="center">${e.is_fwn ? '<span class="tag tag-fwn">FWN</span>' : '<span class="muted">Bieżący</span>'}</td>
         <td class="num">
           <input type="text" inputmode="text" class="exp-amount-edit" data-id="${e.id}" value="${Number(e.amount).toFixed(2).replace('.', ',')}" title="Kliknij, aby zmienić kwotę (obsługuje np. 25+15)" />
@@ -406,6 +407,43 @@
   }
 
   // --- RENDER TAB 1: WYDATKI ---
+  function getCategoryAlertMap() {
+    const map = new Map();
+    for (const a of (data.anomalies || [])) {
+      const peak = Math.max(a.diffPct || 0, a.yoyPct || 0);
+      const level = peak >= 50 ? 'high' : 'warn';
+      const label = a.diffPct !== null && a.diffPct >= 25
+        ? `+${a.diffPct.toFixed(0)}% vs 6m`
+        : `+${a.yoyPct.toFixed(0)}% r/r`;
+      map.set(Number(a.category_id), { level, label, title: `Przekroczenie progu: ${label}` });
+    }
+    const cats = (data.summary && data.summary.categories) || [];
+    for (const c of cats) {
+      if (c.group_type === 'monthly' && c.monthly_plan > 0 && c.spent > c.monthly_plan && !map.has(Number(c.id))) {
+        const overPct = Math.round(((c.spent - c.monthly_plan) / c.monthly_plan) * 100);
+        map.set(Number(c.id), {
+          level: overPct >= 25 ? 'high' : 'warn',
+          label: `+${overPct}% ponad plan`,
+          title: `Przekroczony plan kategorii (${fmtPln(c.spent)} / ${fmtPln(c.monthly_plan)})`
+        });
+      }
+    }
+    return map;
+  }
+
+  function alertRowStyle(alert) {
+    if (!alert) return '';
+    return alert.level === 'high'
+      ? 'background:rgba(239,68,68,0.06);box-shadow:inset 3px 0 0 rgba(239,68,68,0.55);'
+      : 'background:rgba(245,158,11,0.06);box-shadow:inset 3px 0 0 rgba(245,158,11,0.55);';
+  }
+
+  function alertBadgeHtml(alert) {
+    if (!alert) return '';
+    const cls = alert.level === 'high' ? 'tag-bad' : 'tag-fwn';
+    return `<span class="tag ${cls}" style="font-size:10.5px;padding:1px 6px;" title="${esc(alert.title)}">⚠ ${esc(alert.label)}</span>`;
+  }
+
   function renderAnomaliesBanner() {
     const box = $('budgetAnomaliesBanner');
     if (!box) return;
@@ -419,7 +457,9 @@
           const parts = [];
           if (a.diffPct !== null && a.diffPct >= 25) parts.push(`+${a.diffPct.toFixed(0)}% vs śr. 6 mies. (${fmtPln(a.avg6)})`);
           if (a.yoyPct !== null && a.yoyPct >= 30) parts.push(`+${a.yoyPct.toFixed(0)}% r/r`);
-          return `<span class="tag tag-fwn" title="Wydano ${fmtPln(a.spent)}">${esc(a.category_name)}: ${parts.join(' · ')}</span>`;
+          const peak = Math.max(a.diffPct || 0, a.yoyPct || 0);
+          const tagCls = peak >= 50 ? 'tag-bad' : 'tag-fwn';
+          return `<span class="tag ${tagCls}" title="Wydano ${fmtPln(a.spent)}">${esc(a.category_name)}: ${parts.join(' · ')}</span>`;
         }).join('')}
       </div>
     `;
@@ -532,22 +572,32 @@
 
     if (isEmpty) return;
 
+    if ($('expSortSelect')) $('expSortSelect').value = expSort;
+    const alertMap = getCategoryAlertMap();
+
     if (expViewMode === 'list') {
       const groups = expMergeDupes
         ? groupDuplicateExpenses(filtered)
         : filtered.map(e => ({ key: `single_${e.id}`, items: [e], total: e.amount, latestDate: e.date, earliestDate: e.date, representative: e }));
 
+      if (expSort === 'amount_desc') {
+        groups.sort((a, b) => b.total - a.total || String(b.latestDate).localeCompare(String(a.latestDate)));
+      } else if (expSort === 'amount_asc') {
+        groups.sort((a, b) => a.total - b.total || String(b.latestDate).localeCompare(String(a.latestDate)));
+      }
+
       $('expTableBody').innerHTML = groups.map(g => {
-        if (g.items.length === 1) {
-          return renderSingleExpenseRowHtml(g.items[0], false);
-        }
         const rep = g.representative;
+        const catAlert = alertMap.get(Number(rep.category_id));
+        if (g.items.length === 1) {
+          return renderSingleExpenseRowHtml(g.items[0], false, catAlert);
+        }
         const isOpen = expandedExpGroups.has(g.key);
         const dateRange = g.earliestDate === g.latestDate
           ? fmtDatePl(g.latestDate)
           : `${fmtDatePl(g.earliestDate).slice(0, 5)} – ${fmtDatePl(g.latestDate)}`;
         const sumRow = `
-          <tr class="exp-sum-row">
+          <tr class="exp-sum-row" style="${alertRowStyle(catAlert)}">
             <td class="muted" style="white-space:nowrap;font-variant-numeric:tabular-nums;">${esc(dateRange)}</td>
             <td>
               <div class="row-flex" style="flex-wrap:wrap;gap:6px;">
@@ -555,7 +605,7 @@
                 <button type="button" class="tag-sum exp-toggle-group" data-gkey="${esc(g.key)}" title="Kliknij, aby ${isOpen ? 'zwinąć' : 'rozwinąć'} poszczególne wpisy">${g.items.length}× ${isOpen ? '▴' : '▾'}</button>
               </div>
             </td>
-            <td>${pillHtml(rep.category_name, rep.category_color)}</td>
+            <td><div class="row-flex" style="gap:5px;flex-wrap:wrap;">${pillHtml(rep.category_name, rep.category_color)}${alertBadgeHtml(catAlert)}</div></td>
             <td class="center">${rep.is_fwn ? '<span class="tag tag-fwn">FWN</span>' : '<span class="muted">Bieżący</span>'}</td>
             <td class="num font-bold">${fmtPln(g.total)}</td>
             <td class="num" style="white-space:nowrap;">
@@ -563,7 +613,7 @@
             </td>
           </tr>
         `;
-        const subRows = isOpen ? g.items.map(item => renderSingleExpenseRowHtml(item, true)).join('') : '';
+        const subRows = isOpen ? g.items.map(item => renderSingleExpenseRowHtml(item, true, catAlert)).join('') : '';
         return sumRow + subRows;
       }).join('');
     } else {
@@ -571,16 +621,23 @@
       filtered.forEach(e => {
         const key = `${e.category_name}|${e.is_fwn ? 1 : 0}`;
         if (!groups[key]) {
-          groups[key] = { name: e.category_name, color: e.category_color, is_fwn: !!e.is_fwn, total: 0, items: [] };
+          groups[key] = { category_id: e.category_id, name: e.category_name, color: e.category_color, is_fwn: !!e.is_fwn, total: 0, items: [] };
         }
         groups[key].total += e.amount;
         groups[key].items.push(e);
       });
-      const sorted = Object.values(groups).sort((a, b) => b.total - a.total);
+      const sorted = Object.values(groups).sort((a, b) => expSort === 'amount_asc' ? a.total - b.total : b.total - a.total);
       $('expGroupedContainer').innerHTML = sorted.map((g, idx) => {
+        const catAlert = alertMap.get(Number(g.category_id));
         const dupGroups = expMergeDupes
           ? groupDuplicateExpenses(g.items)
           : g.items.map(e => ({ key: `single_${e.id}`, items: [e], total: e.amount, latestDate: e.date, earliestDate: e.date, representative: e }));
+
+        if (expSort === 'amount_desc') {
+          dupGroups.sort((a, b) => b.total - a.total || String(b.latestDate).localeCompare(String(a.latestDate)));
+        } else if (expSort === 'amount_asc') {
+          dupGroups.sort((a, b) => a.total - b.total || String(b.latestDate).localeCompare(String(a.latestDate)));
+        }
 
         const rowsHtml = dupGroups.map(dg => {
           if (dg.items.length === 1) {
@@ -630,11 +687,12 @@
         }).join('');
 
         return `
-          <details class="cat-group" ${idx < 3 ? 'open' : ''}>
+          <details class="cat-group" ${idx < 3 ? 'open' : ''} style="${alertRowStyle(catAlert)}">
             <summary>
               <div class="row-flex">
                 ${pillHtml(g.name, g.color)}
                 ${g.is_fwn ? '<span class="tag tag-fwn">FWN</span>' : ''}
+                ${alertBadgeHtml(catAlert)}
                 <span class="muted" style="font-weight:500;font-size:12px;">(${g.items.length} ${g.items.length === 1 ? 'wpis' : 'wpisów'})</span>
               </div>
               <span class="num font-bold">${fmtPln(g.total)}</span>
@@ -2408,6 +2466,12 @@
       rangeExpensesCache = null;
       renderWydatki();
     });
+    if ($('expSortSelect')) {
+      $('expSortSelect').addEventListener('change', e => {
+        expSort = e.target.value;
+        renderWydatki();
+      });
+    }
     const mergeCheck = $('expMergeDupesCheck');
     if (mergeCheck) {
       mergeCheck.addEventListener('change', e => {
