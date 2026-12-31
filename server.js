@@ -581,6 +581,12 @@ async function handleApi(req, res, url) {
       scheduleAutoBackup();
       return sendJson(res, 200, updated);
     }
+    if (method === 'POST' && p === '/api/investments/readings') {
+      const body = await readJsonBody(req);
+      const resObj = db.recordAssetReadings(body);
+      scheduleAutoBackup();
+      return sendJson(res, 200, resObj);
+    }
     if (method === 'POST' && p === '/api/investments/snapshots') {
       const body = await readJsonBody(req);
       db.saveSnapshot(body);

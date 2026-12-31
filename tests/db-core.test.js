@@ -29,6 +29,27 @@ test('BudgetDB seeds demo data and computes month summary & FWN', () => {
     assert.ok(summary.incomeTotal > 0);
     assert.ok(summary.regularWithInv > 0);
     assert.ok(summary.fwnActualSpent > 0);
+    assert.ok(!summary.planRows.some(r => r.name === 'INWESTYCJE'));
+    assert.equal(summary.fwnTransferNetIfPaidFromRor, Math.round((summary.fwnDepositTotal - summary.fwnActualSpent) * 100) / 100);
+  } finally {
+    cleanup();
+  }
+});
+
+test('BudgetDB recordAssetReadings updates valuation and auto-increments contributions', () => {
+  const { db, cleanup } = makeTempDb();
+  try {
+    const asset = db.getInvestmentsData().assets[0];
+    const beforeTotal = asset.contributed_total;
+    const beforeQ = asset.contributed_quarter;
+    db.recordAssetReadings({
+      date: '2026-12-31',
+      readings: [{ asset_id: asset.id, deposit: 500, current_value: asset.current_value + 750 }],
+      saveSnapshotMonth: '2026-12'
+    });
+    const after = db.getInvestmentsData().assets.find(a => a.id === asset.id);
+    assert.equal(after.contributed_total, Math.round((beforeTotal + 500) * 100) / 100);
+    assert.equal(after.contributed_quarter, Math.round((beforeQ + 500) * 100) / 100);
   } finally {
     cleanup();
   }

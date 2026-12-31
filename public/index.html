@@ -518,6 +518,20 @@
         </table>
       </div>
 
+      <!-- 5b. Oddzielny panel: Inwestycje w tym miesiącu (poza budżetem miesięcznym) -->
+      <div class="card card-pad" id="bInvestPanel">
+        <div class="row-flex" style="justify-content:space-between;flex-wrap:wrap;gap:10px;">
+          <div>
+            <h2 class="section-title">Inwestycje w tym miesiącu (poza budżetem miesięcznym)</h2>
+            <p class="section-sub">Środki inwestowane nie obciążają planu wydatków bieżących — są śledzone osobno poniżej.</p>
+          </div>
+          <div class="row-flex" style="gap:12px;flex-wrap:wrap;">
+            <span class="tag tag-muted">Zainwestowano w mies.: <strong id="bInvestedMonthVal">0,00 zł</strong></span>
+            <span class="tag tag-ok">Rekomendowane (z nadwyżki): <strong id="bInvestRecVal">0,00 zł</strong></span>
+          </div>
+        </div>
+      </div>
+
       <!-- 5. Przelewy na koniec miesiąca (Clean Action Table) -->
       <div class="card">
         <div class="card-header">
@@ -671,6 +685,7 @@
             <p class="section-sub">Edytuj wkład, wycenę lub cel % bezpośrednio w tabeli. Kolumny dopasowane do szerokości ekranu.</p>
           </div>
           <div class="row-flex">
+            <button type="button" id="openReadingsModalBtn" class="btn btn-sm btn-primary">📊 Wpisz odczyt / wpłatę</button>
             <button type="button" id="addAssetBtn" class="btn btn-sm">+ Nowa klasa aktywów</button>
             <button type="button" id="applyRebalanceBtn" class="btn btn-sm btn-success">Zaksięguj wpłaty</button>
           </div>
@@ -1698,6 +1713,47 @@
   </div>
 
   <div id="toastWrap" class="toast-wrap"></div>
+
+  <!-- MODAL: ODCZYT WYCENY I WPŁATA INWESTYCYJNA -->
+  <div id="invReadingModal" class="modal-backdrop hidden">
+    <div class="modal modal-md">
+      <div class="modal-head">
+        <div>
+          <h2>Odczyt z kont inwestycyjnych i wpłaty</h2>
+          <p>Wpisz ile wpłaciłeś oraz aktualną wartość z konta maklerskiego — wkład od początku i kwartalny wyliczą się automatycznie.</p>
+        </div>
+        <button type="button" class="btn btn-sm btn-icon" data-close="invReadingModal">✕</button>
+      </div>
+      <form id="invReadingForm" class="modal-body space-y">
+        <div class="row-flex" style="gap:12px;flex-wrap:wrap;">
+          <div>
+            <label class="field-label" for="invReadingDate">Data odczytu / wpłaty</label>
+            <input id="invReadingDate" type="date" required style="width:165px;" />
+          </div>
+          <label class="row-flex" style="gap:6px;cursor:pointer;padding-top:18px;">
+            <input id="invReadingSaveSnap" type="checkbox" checked />
+            <span>Zapisz też miesięczny snapshot portfela</span>
+          </label>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Aktywo / Konto</th>
+                <th class="num">Wpłata teraz (zł)</th>
+                <th class="num">Odczyt wartości na koncie (zł)</th>
+              </tr>
+            </thead>
+            <tbody id="invReadingTableBody"></tbody>
+          </table>
+        </div>
+        <div class="modal-foot" style="padding:0;border:0;">
+          <button type="button" class="btn" data-close="invReadingModal">Anuluj</button>
+          <button type="submit" class="btn btn-primary">Zapisz odczyty i wpłaty</button>
+        </div>
+      </form>
+    </div>
+  </div>
 
   <!-- MODAL: PIN LOCK / PROFILE SWITCH -->
   <div id="pinLockModal" class="modal-backdrop hidden" style="z-index:9999;backdrop-filter:blur(6px);">

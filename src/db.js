@@ -729,29 +729,37 @@ class BudgetDB {
       }
     });
 
-    const planRows = monthlyCats.map(c => {
-      const spent = round2(spentByCat[c.id] || 0);
-      const plan = round2(c.monthly_plan);
-      return {
-        category_id: c.id,
-        name: c.name,
-        color: c.color,
-        plan,
-        spent,
-        remaining: round2(plan - spent),
-        pct: plan > 0 ? Math.round((spent / plan) * 100) : 0
-      };
-    });
+    const planRows = monthlyCats
+      .filter(c => c.name !== 'INWESTYCJE')
+      .map(c => {
+        const spent = round2(spentByCat[c.id] || 0);
+        const plan = round2(c.monthly_plan);
+        return {
+          category_id: c.id,
+          name: c.name,
+          color: c.color,
+          plan,
+          spent,
+          remaining: round2(plan - spent),
+          pct: plan > 0 ? Math.round((spent / plan) * 100) : 0
+        };
+      });
 
     const invPlanCat = monthlyCats.find(c => c.name === 'INWESTYCJE');
     const invPlanMonthly = invPlanCat ? round2(invPlanCat.monthly_plan) : 350;
     const fwnPlanMonthly = round2(ms.fwn_plan_monthly);
-    const planWithoutFwn = round2(monthlyCats.reduce((s, c) => s + Number(c.monthly_plan || 0), 0));
+    const livingCats = monthlyCats.filter(c => c.name !== 'INWESTYCJE');
+    const planWithoutFwn = round2(livingCats.reduce((s, c) => s + Number(c.monthly_plan || 0), 0));
     const totalMonthlyPlan = round2(planWithoutFwn + fwnPlanMonthly);
 
-    const regularWithInv = round2(regularNoInv + plannedInvSpent);
+    const invTxMonth = round2(
+      this.db.prepare("SELECT COALESCE(SUM(amount), 0) AS s FROM investment_transactions WHERE tx_type = 'buy' AND date LIKE ?").get(`${month}-%`).s
+    );
+    const investedThisMonth = round2(plannedInvSpent + invTxMonth);
+
+    const regularWithInv = round2(regularNoInv);
     const incomeTotal = round2(incomes.reduce((s, i) => s + Number(i.amount || 0), 0));
-    const totalExpensesWithFwnReserve = round2(regularWithInv + fwnPlanMonthly);
+    const totalExpensesWithFwnReserve = round2(regularNoInv + fwnPlanMonthly);
     const diff = round2(incomeTotal - totalExpensesWithFwnReserve);
 
     const splitPct = Math.max(0, Math.min(100, Number(ms.surplus_fwn_pct ?? 50)));
@@ -783,6 +791,8 @@ class BudgetDB {
       fwnBreakdown: Object.values(fwnBySub).map(x => ({ ...x, total: round2(x.total) })).sort((a, b) => b.total - a.total),
       regularNoInv: round2(regularNoInv),
       plannedInvSpent: round2(plannedInvSpent),
+      investedThisMonth,
+      invTxMonth,
       regularWithInv,
       fwnActualSpent: round2(fwnActualSpent),
       planWithoutFwn,
@@ -1808,7 +1818,7 @@ class BudgetDB {
         const fwnAcc = this.db.prepare("SELECT * FROM accounts WHERE type = 'fwn' LIMIT 1").get();
         if (fwnAcc) {
           this.db.prepare('UPDATE accounts SET balance = ? WHERE id = ?').run(
-            round2(fwnAcc.balance + summary.fwnDepositTotal), fwnAcc.id
+            round2(fwnAcc.balance + summary.fwnTransferNetIfPaidFromRor), fwnAcc.id
           );
         }
         this.db.prepare('UPDATE month_settings SET fwn_transfer_done = 1 WHERE month = ?').run(month);
@@ -2018,6 +2028,46 @@ class BudgetDB {
 
   deleteInvestmentTransaction(id) {
     this.db.prepare('DELETE FROM investment_transactions WHERE id = ?').run(Number(id));
+  }
+
+  recordAssetReadings({ date, readings = [], saveSnapshotMonth = null }) {
+    const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(date || '') ? date : new Date().toISOString().slice(0, 10);
+    return this.runInTransaction(() => {
+      let updatedCount = 0;
+      let txCount = 0;
+      for (const r of readings) {
+        const a = this.db.prepare('SELECT * FROM investment_assets WHERE id = ?').get(Number(r.asset_id));
+        if (!a) continue;
+        const depositAmt = round2(r.deposit || 0);
+        if (depositAmt > 0) {
+          this.addInvestmentTransaction({
+            date: safeDate,
+            asset_id: a.id,
+            tx_type: 'buy',
+            amount: depositAmt,
+            note: String(r.note || 'Wpłata przy odczycie')
+          });
+          txCount++;
+        }
+        if (r.current_value !== undefined && r.current_value !== null && r.current_value !== '') {
+          const val = round2(r.current_value);
+          if (Number.isFinite(val) && val >= 0) {
+            this.db.prepare('UPDATE investment_assets SET current_value = ? WHERE id = ?').run(val, a.id);
+            updatedCount++;
+          }
+        }
+      }
+      if (saveSnapshotMonth && /^\d{4}-\d{2}$/.test(saveSnapshotMonth)) {
+        const after = this.getInvestmentsData(0, 'buy_only');
+        this.saveSnapshot({
+          month: saveSnapshotMonth,
+          total_value: after.totals.current_value,
+          total_contributed: after.totals.contributed_total,
+          note: 'Odczyt z kont inwestycyjnych'
+        });
+      }
+      return { updatedCount, txCount };
+    });
   }
 
   deleteAsset(id) {

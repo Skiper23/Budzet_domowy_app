@@ -880,7 +880,9 @@
 
     $('bIncome').textContent = '+' + fmtPln(s.incomeTotal);
     $('bRegNoInv').textContent = '−' + fmtPln(s.regularNoInv);
-    $('bInvFixed').textContent = '−' + fmtPln(s.plannedInvSpent);
+    $('bInvFixed').textContent = fmtPln(s.investedThisMonth ?? s.plannedInvSpent) + ' (poza budżetem)';
+    if ($('bInvestedMonthVal')) $('bInvestedMonthVal').textContent = fmtPln(s.investedThisMonth ?? s.plannedInvSpent);
+    if ($('bInvestRecVal')) $('bInvestRecVal').textContent = fmtPln(s.totalInvestRecommended);
     $('bDiff').textContent = (s.diff >= 0 ? '+' : '') + fmtPln(s.diff);
     $('bDiff').style.color = s.diff >= 0 ? 'var(--success)' : 'var(--danger)';
 
@@ -900,9 +902,13 @@
     $('bFwnNext').textContent = fmtPln(s.fwnNextMonth);
 
     // End of month transfers table
-    $('txFwnAmount').textContent = fmtPln(s.fwnDepositTotal);
-    $('txFwnHint').textContent = `Plan ${fmtPln(s.fwnPlanMonthly)} + nadwyżka ${fmtPln(s.surplusFwn)}` +
-      (s.fwnActualSpent > 0 ? ` (netto po wydatkach FWN z ROR: ${fmtPln(s.fwnTransferNetIfPaidFromRor)})` : '');
+    const fwnNet = s.fwnTransferNetIfPaidFromRor;
+    $('txFwnAmount').textContent = fwnNet >= 0 ? `+${fmtPln(fwnNet)}` : `−${fmtPln(Math.abs(fwnNet))}`;
+    $('txFwnAmount').style.color = fwnNet >= 0 ? 'var(--success)' : 'var(--danger)';
+    $('txFwnHint').textContent = fwnNet >= 0
+      ? `Przelej na konto FWN (plan ${fmtPln(s.fwnPlanMonthly)} + nadw. ${fmtPln(s.surplusFwn)} − wydatki FWN ${fmtPln(s.fwnActualSpent)})`
+      : `Przelej z konta FWN na ROR (wydatki FWN ${fmtPln(s.fwnActualSpent)} przekroczyły odpis ${fmtPln(s.fwnDepositTotal)})`;
+    $('txFwnBookBtn').textContent = fwnNet >= 0 ? 'Zaksięguj wpłatę na FWN' : 'Wyrównaj z FWN na ROR';
     $('txFwnCheck').checked = !!s.settings.fwn_transfer_done;
     $('txFwnRow').classList.toggle('row-done', !!s.settings.fwn_transfer_done);
     $('txFwnBookBtn').disabled = !!s.settings.fwn_transfer_done;
@@ -1244,9 +1250,9 @@
                 </div>
               </div>
             </td>
-            <td class="num"><input type="text" class="inline-edit inv-field" data-field="contributed_total" value="${a.contributed_total.toFixed(2).replace('.', ',')}" /></td>
-            <td class="num"><input type="text" class="inline-edit inv-field" data-field="contributed_quarter" value="${a.contributed_quarter.toFixed(2).replace('.', ',')}" /></td>
-            <td class="num"><input type="text" class="inline-edit inv-field" data-field="current_value" value="${a.current_value.toFixed(2).replace('.', ',')}" /></td>
+            <td class="num muted" title="Wyliczane automatycznie z wpłat/transakcji (zmiana przez „Wpisz odczyt / wpłatę” lub „Edytuj”)">${fmtPln(a.contributed_total)}</td>
+            <td class="num muted" title="Wyliczane automatycznie z wpłat w kwartale">${fmtPln(a.contributed_quarter)}</td>
+            <td class="num"><input type="text" class="inline-edit inv-field" data-field="current_value" value="${a.current_value.toFixed(2).replace('.', ',')}" title="Odczyt wartości bieżącej z konta" /></td>
             <td class="num font-bold">${fmtPln(a.value_after)}</td>
             <td class="num ${retCls}" style="line-height:1.25;">
               <strong>${a.contributed_total > 0 ? fmtSignPct(a.return_pct) : '—'}</strong><br/>
@@ -2877,6 +2883,53 @@
     });
     $('openInvTxModalBtn2').addEventListener('click', () => openInvTxModal());
     $('openInvTxEmptyBtn').addEventListener('click', () => openInvTxModal());
+    if ($('openReadingsModalBtn')) {
+      $('openReadingsModalBtn').addEventListener('click', () => {
+        $('invReadingDate').value = new Date().toISOString().slice(0, 10);
+        const assets = (data.investments && data.investments.assets) || [];
+        $('invReadingTableBody').innerHTML = assets.map(a => `
+          <tr data-asset-id="${a.id}">
+            <td>
+              <div class="row-flex" style="gap:6px;">
+                ${pillHtml(a.name, a.color)}
+                <span class="wrapper-badge ${a.account_wrapper}">${wrapperLabel(a.account_wrapper)}</span>
+              </div>
+            </td>
+            <td class="num"><input type="text" inputmode="decimal" class="reading-deposit" placeholder="0,00" style="width:120px;text-align:right;" /></td>
+            <td class="num"><input type="text" inputmode="decimal" class="reading-value" value="${Number(a.current_value).toFixed(2).replace('.', ',')}" style="width:130px;text-align:right;" /></td>
+          </tr>
+        `).join('');
+        $('invReadingModal').classList.remove('hidden');
+      });
+    }
+    if ($('invReadingForm')) {
+      $('invReadingForm').addEventListener('submit', async e => {
+        e.preventDefault();
+        const date = $('invReadingDate').value;
+        const saveSnap = $('invReadingSaveSnap').checked;
+        const readings = [];
+        document.querySelectorAll('#invReadingTableBody tr').forEach(tr => {
+          const id = Number(tr.dataset.assetId);
+          const depRaw = tr.querySelector('.reading-deposit').value.trim();
+          const valRaw = tr.querySelector('.reading-value').value.trim();
+          const deposit = depRaw ? parseNum(depRaw) : 0;
+          const current_value = valRaw ? parseNum(valRaw) : undefined;
+          if ((deposit && deposit > 0) || (current_value !== undefined && !Number.isNaN(current_value))) {
+            readings.push({ asset_id: id, deposit: deposit || 0, current_value });
+          }
+        });
+        if (!readings.length) return toast('Brak zmian do zapisania.', 'warn');
+        try {
+          const res = await api('/api/investments/readings', {
+            method: 'POST',
+            body: { date, readings, saveSnapshotMonth: saveSnap ? date.slice(0, 7) : null }
+          });
+          $('invReadingModal').classList.add('hidden');
+          toast(`Zapisano odczyty (${res.updatedCount}) i wpłaty (${res.txCount}).`);
+          await reload();
+        } catch (err) { toast(err.message, 'err'); }
+      });
+    }
     $('addAssetBtn').addEventListener('click', () => openAssetModal(null));
     $('txModalAddAssetLink').addEventListener('click', () => {
       $('invTxModal').classList.add('hidden');
