@@ -19,6 +19,7 @@
   let invDeposit = 0;
   let invMode = 'buy_only';
   let invWrapperFilter = 'all';
+  let invDepositTarget = 'all';
   let invGroupByName = false;
   let expandedAssetGroups = new Set();
   let assetModalWrapper = 'standard';
@@ -238,7 +239,8 @@
     const params = new URLSearchParams({
       deposit: String(invDeposit),
       mode: invMode,
-      wrapper: invWrapperFilter
+      wrapper: invWrapperFilter,
+      depositTarget: invDepositTarget
     });
     if (activeMonth) params.set('month', activeMonth);
     data = await api(`/api/bootstrap?${params.toString()}`);
@@ -899,7 +901,24 @@
     $('bFwnSaldo').textContent = fmtPln(s.fwnSaldoAfterSpend);
     $('bFwnPlanAdd').textContent = '+' + fmtPln(s.fwnPlanMonthly);
     $('bFwnSurplusAdd').textContent = '+' + fmtPln(s.surplusFwn);
-    $('bFwnNext').textContent = fmtPln(s.fwnNextMonth);
+    const fwnDone = !!s.settings.fwn_transfer_done;
+    document.querySelectorAll('.fwn-proj-tag').forEach(el => {
+      el.textContent = fwnDone ? 'przelano ✓' : 'sugerowane (oczekuje)';
+      el.className = `tag fwn-proj-tag ${fwnDone ? 'tag-ok' : 'tag-muted'}`;
+    });
+    if ($('bFwnActualStatus')) {
+      $('bFwnActualStatus').textContent = fwnDone ? 'po przelewie ✓' : 'przed przelewem na koniec mies.';
+      $('bFwnActualStatus').className = `tag ${fwnDone ? 'tag-ok' : 'tag-fwn'}`;
+    }
+    $('bFwnNext').textContent = fmtPln(s.fwnNextMonthActual ?? s.fwnNextMonth);
+    if ($('bFwnProjectedRow')) {
+      $('bFwnProjectedRow').classList.toggle('hidden', fwnDone);
+      $('bFwnProjectedVal').textContent = fmtPln(s.fwnNextMonthProjected ?? s.fwnNextMonth);
+      const net = s.fwnTransferNetIfPaidFromRor;
+      $('bFwnProjectedLabel').textContent = net >= 0
+        ? `Prognoza na koniec mies. (po przelaniu +${fmtPln(net)} na FWN)`
+        : `Prognoza na koniec mies. (po wyrównaniu ${fmtPln(Math.abs(net))} z FWN na ROR)`;
+    }
 
     // End of month transfers table
     const fwnNet = s.fwnTransferNetIfPaidFromRor;
@@ -999,7 +1018,7 @@
     const maxV = Math.max(...items.flatMap(i => [i.planTotal, i.regularSpent + i.fwnSpent])) * 1.15 || 1000;
     const yAt = v => padT + (1 - v / maxV) * (H - padT - padB);
     const slotW = (W - padL - padR) / items.length;
-    const barW = Math.min(34, Math.max(14, slotW * 0.28));
+    const barW = Math.min(38, Math.max(16, slotW * 0.42));
 
     const grid = [0, 0.25, 0.5, 0.75, 1].map(t => {
       const y = padT + t * (H - padT - padB);
@@ -1008,30 +1027,30 @@
               <text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--text-muted)" font-size="11">${(val / 1000).toFixed(1)}k</text>`;
     }).join('');
 
+    const planPts = [];
     const bars = items.map((it, i) => {
       const cx = padL + i * slotW + slotW / 2;
-      const xPlan = cx - barW - 2;
-      const xSpent = cx + 2;
+      const xSpent = cx - barW / 2;
       const yPlan = yAt(it.planTotal);
-      const hPlan = (H - padB) - yPlan;
+      planPts.push({ cx, yPlan, it });
       const yReg = yAt(it.regularSpent);
       const hReg = (H - padB) - yReg;
       const yFwnTop = yAt(it.regularSpent + it.fwnSpent);
       const hFwn = Math.max(0, yReg - yFwnTop);
 
       return `
-        <rect x="${xPlan.toFixed(1)}" y="${yPlan.toFixed(1)}" width="${barW}" height="${Math.max(0, hPlan).toFixed(1)}" rx="3" fill="var(--border-subtle)" stroke="var(--text-muted)" stroke-width="1">
-          <title>${esc(it.label)} — Plan: ${fmtPln(it.planTotal)}</title>
-        </rect>
         <rect x="${xSpent.toFixed(1)}" y="${yReg.toFixed(1)}" width="${barW}" height="${Math.max(0, hReg).toFixed(1)}" rx="3" fill="var(--chart-1)">
-          <title>${esc(it.label)} — Bieżące: ${fmtPln(it.regularSpent)}</title>
+          <title>${esc(it.label)} — Bieżące: ${fmtPln(it.regularSpent)} (Plan: ${fmtPln(it.planTotal)})</title>
         </rect>
         ${hFwn > 0 ? `<rect x="${xSpent.toFixed(1)}" y="${yFwnTop.toFixed(1)}" width="${barW}" height="${hFwn.toFixed(1)}" rx="3" fill="var(--chart-3)"><title>${esc(it.label)} — FWN: ${fmtPln(it.fwnSpent)}</title></rect>` : ''}
         <text x="${cx.toFixed(1)}" y="${H - 10}" text-anchor="middle" fill="var(--text-muted)" font-size="11">${esc(it.month.slice(2))}</text>
       `;
     }).join('');
 
-    box.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${grid}${bars}</svg>`;
+    const planLine = `<polyline points="${planPts.map(p => `${p.cx.toFixed(1)},${p.yPlan.toFixed(1)}`).join(' ')}" fill="none" stroke="var(--danger)" stroke-width="2.2" stroke-dasharray="5,3"/>`;
+    const planDots = planPts.map(p => `<circle cx="${p.cx.toFixed(1)}" cy="${p.yPlan.toFixed(1)}" r="3.5" fill="var(--danger)"><title>${esc(p.it.label)} — Plan (próg): ${fmtPln(p.it.planTotal)}</title></circle>`).join('');
+
+    box.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${grid}${bars}${planLine}${planDots}</svg>`;
   }
 
   function renderPlanHistoryTable() {
@@ -1137,6 +1156,7 @@
 
     document.querySelectorAll('#invWrapperSeg button').forEach(b => b.classList.toggle('active', b.dataset.val === invWrapperFilter));
     document.querySelectorAll('#invModeSeg button').forEach(b => b.classList.toggle('active', b.dataset.val === invMode));
+    document.querySelectorAll('#invDepositTargetSeg button').forEach(b => b.classList.toggle('active', b.dataset.val === invDepositTarget));
     document.querySelectorAll('#invGroupSeg button').forEach(b => b.classList.toggle('active', b.dataset.val === (invGroupByName ? 'grouped' : 'split')));
     $('invCpiInput').value = String(inv.settings.cpi_annual).replace('.', ',');
     $('invBandInput').value = String(inv.settings.rebalance_band_pp).replace('.', ',');
@@ -1188,6 +1208,17 @@
         </div>
       `;
     }).join('');
+
+    const histEl = $('invLimitsHistory');
+    if (histEl) {
+      const hist = (lim.history || []);
+      histEl.classList.toggle('hidden', hist.length === 0);
+      if (hist.length > 0) {
+        histEl.innerHTML = `<span class="muted">Historia wpłat IKE/IKZE wg lat:</span> ` + hist.map(h =>
+          `<span class="tag tag-muted">${esc(h.year)}: IKE ${fmtPln(h.ike)} · IKZE ${fmtPln(h.ikze)}</span>`
+        ).join('');
+      }
+    }
 
     const taxBar = $('invTaxOptBar');
     if (taxBar && inv.taxOptimization) {
@@ -1696,17 +1727,20 @@
 
     $('accountsGrid').innerHTML = accs.map(a => `
       <div class="card card-pad space-y" data-acc-id="${a.id}" style="${a.is_liability ? 'border-color:var(--danger);' : ''}">
-        <div class="row-flex" style="justify-content:space-between;">
-          <div class="row-flex">
-            <span class="pill-dot" style="background:${a.is_liability ? 'var(--danger)' : (a.color || '#3b82f6')};"></span>
-            <strong style="font-size:13px;">${esc(a.name)}</strong>
-            ${a.is_liability ? '<span class="tag tag-bad">Dług</span>' : ''}
+        <div class="row-flex" style="justify-content:space-between;align-items:flex-start;gap:8px;">
+          <div>
+            <div class="row-flex" style="gap:6px;">
+              <span class="pill-dot" style="background:${a.is_liability ? 'var(--danger)' : (a.color || '#3b82f6')};"></span>
+              <strong style="font-size:13.5px;">${esc(a.name)}</strong>
+              ${a.is_liability ? '<span class="tag tag-bad">Dług</span>' : ''}
+            </div>
+            <div style="font-size:19px;font-weight:700;margin-top:4px;" class="num ${a.is_liability ? 'text-danger' : ''}">${a.is_liability ? '−' : ''}${fmtPln(a.balance)}</div>
           </div>
           <button type="button" class="btn btn-danger-ghost del-acc-btn" data-id="${a.id}" style="padding:2px 5px;" title="Usuń">×</button>
         </div>
         <div class="grid grid-2" style="gap:8px;">
           <div>
-            <label class="field-label">Saldo (zł)</label>
+            <label class="field-label">Edytuj saldo (zł)</label>
             <input type="text" class="acc-field" data-field="balance" value="${a.balance.toFixed(2).replace('.', ',')}" />
           </div>
           <div>
@@ -2829,6 +2863,9 @@
     document.querySelectorAll('#invWrapperSeg button').forEach(btn => {
       btn.addEventListener('click', () => { invWrapperFilter = btn.dataset.val; reload(); });
     });
+    document.querySelectorAll('#invDepositTargetSeg button').forEach(btn => {
+      btn.addEventListener('click', () => { invDepositTarget = btn.dataset.val; reload(); });
+    });
     document.querySelectorAll('#invGroupSeg button').forEach(btn => {
       btn.addEventListener('click', () => { invGroupByName = btn.dataset.val === 'grouped'; renderInvestments(); });
     });
@@ -3032,6 +3069,10 @@
           }
         });
         $('invTxModal').classList.add('hidden');
+        if (txModalType === 'buy' && invDeposit > 0) {
+          invDeposit = Math.max(0, Math.round((invDeposit - amount) * 100) / 100);
+          $('invDepositInput').value = invDeposit > 0 ? invDeposit.toFixed(2).replace('.', ',') : '';
+        }
         toast(`Zapisano operację (${fmtPln(amount)}) i zaktualizowano portfel.`);
         await reload();
       } catch (err) { toast(err.message, 'err'); }
@@ -3059,18 +3100,20 @@
     document.querySelectorAll('#invModeSeg button').forEach(btn => {
       btn.addEventListener('click', () => { invMode = btn.dataset.val; reload(); });
     });
-    $('applyRebalanceBtn').addEventListener('click', async () => {
-      if (invDeposit <= 0 && invMode === 'buy_only') return toast('Wpisz kwotę nowej wpłaty do rozdzielenia.', 'warn');
-      if (!confirm('Zaksięgować wyliczone transakcje do wkładu od początku, kwartalnego i wartości aktywów oraz zapisać snapshot?')) return;
-      await api('/api/investments/apply-rebalance', {
-        method: 'POST',
-        body: { deposit: invDeposit, mode: invMode, saveSnapshotMonth: activeMonth }
+    if ($('applyRebalanceBtn')) {
+      $('applyRebalanceBtn').addEventListener('click', async () => {
+        if (invDeposit <= 0 && invMode === 'buy_only') return toast('Wpisz kwotę nowej wpłaty do rozdzielenia.', 'warn');
+        if (!confirm('Zaksięgować wyliczone transakcje do wkładu od początku, kwartalnego i wartości aktywów oraz zapisać snapshot?')) return;
+        await api('/api/investments/apply-rebalance', {
+          method: 'POST',
+          body: { deposit: invDeposit, mode: invMode, saveSnapshotMonth: activeMonth }
+        });
+        invDeposit = 0;
+        $('invDepositInput').value = '';
+        toast('Zaksięgowano wpłaty i zapisano snapshot miesiąca!');
+        await reload();
       });
-      invDeposit = 0;
-      $('invDepositInput').value = '';
-      toast('Zaksięgowano wpłaty i zapisano snapshot miesiąca!');
-      await reload();
-    });
+    }
     $('saveCurrentSnapBtn').addEventListener('click', async () => {
       const t = data.investments.totals;
       await api('/api/investments/snapshots', {

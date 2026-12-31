@@ -31,6 +31,8 @@ test('BudgetDB seeds demo data and computes month summary & FWN', () => {
     assert.ok(summary.fwnActualSpent > 0);
     assert.ok(!summary.planRows.some(r => r.name === 'INWESTYCJE'));
     assert.equal(summary.fwnTransferNetIfPaidFromRor, Math.round((summary.fwnDepositTotal - summary.fwnActualSpent) * 100) / 100);
+    assert.equal(summary.fwnNextMonthActual, summary.fwnSaldoAfterSpend);
+    assert.equal(summary.fwnNextMonthProjected, Math.round((summary.fwnSaldoAfterSpend + summary.fwnDepositTotal) * 100) / 100);
   } finally {
     cleanup();
   }
@@ -65,6 +67,14 @@ test('BudgetDB getInvestmentsData computes rebalancing and Belka exemption', () 
     assert.ok(Math.abs(totalBuy - 1000) < 0.05);
     assert.ok(inv.taxOptimization);
     assert.ok(inv.taxOptimization.ikeRemaining > 0);
+
+    // Target new deposits only to IKE while keeping all accounts in total portfolio value
+    db.addAsset({ name: 'ETF IKE Test', color: '#10b981', contributed_total: 1000, current_value: 1000, target_weight: 20, account_wrapper: 'ike' });
+    const invIke = db.getInvestmentsData(1000, 'buy_only', 'all', 'ike');
+    const nonIkeBuys = invIke.assets.filter(a => a.account_wrapper !== 'ike').reduce((s, a) => s + a.trade_amount, 0);
+    const ikeBuys = invIke.assets.filter(a => a.account_wrapper === 'ike').reduce((s, a) => s + a.trade_amount, 0);
+    assert.equal(nonIkeBuys, 0);
+    assert.ok(Math.abs(ikeBuys - 1000) < 0.05);
   } finally {
     cleanup();
   }

@@ -768,7 +768,9 @@ class BudgetDB {
 
     const fwnDepositTotal = round2(fwnPlanMonthly + surplusFwn);
     const fwnSaldoAfterSpend = round2(Number(ms.prev_fwn_balance || 0) - fwnActualSpent);
-    const fwnNextMonth = round2(fwnSaldoAfterSpend + fwnDepositTotal);
+    const fwnNextMonthProjected = round2(fwnSaldoAfterSpend + fwnDepositTotal);
+    const fwnNextMonthActual = ms.fwn_transfer_done ? fwnNextMonthProjected : fwnSaldoAfterSpend;
+    const fwnNextMonth = fwnNextMonthActual;
 
     // Total investment contribution recommended for the month (planned fixed + half surplus)
     const totalInvestRecommended = round2(invPlanMonthly + surplusInv);
@@ -809,6 +811,8 @@ class BudgetDB {
       fwnTransferNetIfPaidFromRor,
       fwnSaldoAfterSpend,
       fwnNextMonth,
+      fwnNextMonthActual,
+      fwnNextMonthProjected,
       totalInvestRecommended,
       totalInvestWithActualPlanned,
       expectedRorBalance,
@@ -822,7 +826,7 @@ class BudgetDB {
     return computeXirr(cashflows);
   }
 
-  getInvestmentsData(deposit = 0, mode = 'buy_only', wrapperFilter = 'all') {
+  getInvestmentsData(deposit = 0, mode = 'buy_only', wrapperFilter = 'all', depositTarget = 'all') {
     const settings = this.getInvestSettings();
     const allAssets = this.db.prepare('SELECT * FROM investment_assets ORDER BY sort_order ASC, id ASC').all();
     const assets = (wrapperFilter && wrapperFilter !== 'all')
@@ -855,12 +859,23 @@ class BudgetDB {
     if (mode === 'full') {
       rawItems.forEach((it, idx) => { trades[idx] = round2(it.rawDiff); });
     } else if (safeDeposit > 0) {
-      const positives = rawItems.map((it, idx) => ({ idx, need: Math.max(0, it.rawDiff) })).filter(x => x.need > 0);
+      const targetFilter = (depositTarget && depositTarget !== 'all') ? depositTarget : null;
+      const isEligible = (a) => !targetFilter || (a.account_wrapper || 'standard') === targetFilter;
+      const positives = rawItems
+        .map((it, idx) => ({ idx, need: Math.max(0, it.rawDiff), asset: it.asset }))
+        .filter(x => x.need > 0 && isEligible(x.asset));
       const sumNeeds = positives.reduce((s, x) => s + x.need, 0);
       if (sumNeeds > 0) {
         positives.forEach(p => { trades[p.idx] = round2(safeDeposit * (p.need / sumNeeds)); });
-      } else if (totalTargetWeight > 0) {
-        assets.forEach((a, idx) => { trades[idx] = round2(safeDeposit * (Number(a.target_weight || 0) / totalTargetWeight)); });
+      } else {
+        const eligibleAssets = assets.map((a, idx) => ({ idx, w: Number(a.target_weight || 0) })).filter((_, i) => isEligible(assets[i]));
+        const eligibleWeight = round2(eligibleAssets.reduce((s, x) => s + x.w, 0));
+        if (eligibleWeight > 0) {
+          eligibleAssets.forEach(x => { trades[x.idx] = round2(safeDeposit * (x.w / eligibleWeight)); });
+        } else if (eligibleAssets.length > 0) {
+          const eq = round2(safeDeposit / eligibleAssets.length);
+          eligibleAssets.forEach(x => { trades[x.idx] = eq; });
+        }
       }
       const sumTrades = round2(trades.reduce((s, v) => s + v, 0));
       const residual = round2(safeDeposit - sumTrades);
@@ -1005,6 +1020,22 @@ class BudgetDB {
     const ikzeUsed = round2(
       this.db.prepare("SELECT COALESCE(SUM(amount), 0) AS s FROM investment_transactions WHERE tx_type = 'buy' AND wrapper = 'ikze' AND date LIKE ?").get(`${curYear}-%`).s
     );
+    const limitHistRows = this.db.prepare(`
+      SELECT substr(date, 1, 4) AS yr, wrapper, COALESCE(SUM(amount), 0) AS total
+      FROM investment_transactions
+      WHERE tx_type = 'buy' AND wrapper IN ('ike', 'ikze')
+      GROUP BY yr, wrapper
+      ORDER BY yr DESC
+    `).all();
+    const limitHistMap = new Map();
+    for (const r of limitHistRows) {
+      if (!r.yr) continue;
+      if (!limitHistMap.has(r.yr)) limitHistMap.set(r.yr, { year: r.yr, ike: 0, ikze: 0 });
+      const entry = limitHistMap.get(r.yr);
+      if (r.wrapper === 'ike') entry.ike = round2(r.total);
+      if (r.wrapper === 'ikze') entry.ikze = round2(r.total);
+    }
+    const limitsHistory = Array.from(limitHistMap.values());
 
     const ikeRemaining = round2(Math.max(0, settings.ike_limit - ikeUsed));
     const ikzeRemaining = round2(Math.max(0, settings.ikze_limit - ikzeUsed));
@@ -1088,7 +1119,8 @@ class BudgetDB {
         year: curYear,
         ike: { used: ikeUsed, limit: settings.ike_limit, remaining: ikeRemaining, pct: settings.ike_limit > 0 ? Math.min(100, round2((ikeUsed / settings.ike_limit) * 100)) : 0 },
         ikze: { used: ikzeUsed, limit: settings.ikze_limit, remaining: ikzeRemaining, pct: settings.ikze_limit > 0 ? Math.min(100, round2((ikzeUsed / settings.ikze_limit) * 100)) : 0 },
-        oki: { used: okiValue, limit: settings.oki_limit, pct: settings.oki_limit > 0 ? Math.min(100, round2((okiValue / settings.oki_limit) * 100)) : 0, isFuture: true }
+        oki: { used: okiValue, limit: settings.oki_limit, pct: settings.oki_limit > 0 ? Math.min(100, round2((okiValue / settings.oki_limit) * 100)) : 0, isFuture: true },
+        history: limitsHistory
       },
       taxOptimization: {
         belkaSavedPln,
@@ -1491,7 +1523,7 @@ class BudgetDB {
     return anomalies.sort((a, b) => (b.diffPct || b.yoyPct || 0) - (a.diffPct || a.yoyPct || 0)).slice(0, 5);
   }
 
-  getBootstrap(month, deposit = 0, mode = 'buy_only', wrapperFilter = 'all') {
+  getBootstrap(month, deposit = 0, mode = 'buy_only', wrapperFilter = 'all', depositTarget = 'all') {
     const targetMonth = /^\d{4}-\d{2}$/.test(month || '') ? month : this.getDefaultMonth();
     const summary = this.computeMonthSummary(targetMonth);
     const anomalies = this.getBudgetAnomalies(targetMonth);
@@ -1502,7 +1534,7 @@ class BudgetDB {
     const fixedTemplates = this.getFixedTemplates();
     const months = this.getAvailableMonths(targetMonth);
     const { activity: monthActivity, years } = this.getMonthActivityMap();
-    const investments = this.getInvestmentsData(deposit, mode, wrapperFilter);
+    const investments = this.getInvestmentsData(deposit, mode, wrapperFilter, depositTarget);
     const accounts = this.getAccounts();
     const csvProfiles = this.getCsvProfiles();
     const planHistory = this.getBudgetPlanHistory();

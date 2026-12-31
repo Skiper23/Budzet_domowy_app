@@ -501,18 +501,23 @@
             </tr>
             <tr>
               <td class="ledger-sign">+</td>
-              <td>Planowany odpis miesięczny FWN</td>
+              <td>Planowany odpis miesięczny FWN <span class="tag tag-muted fwn-proj-tag" style="font-size:10.5px;">prognoza</span></td>
               <td class="num" id="bFwnPlanAdd">0,00 zł</td>
             </tr>
             <tr>
               <td class="ledger-sign">+</td>
-              <td>Nadwyżka przelana na FWN</td>
+              <td>Sugerowana nadwyżka na FWN <span class="tag tag-muted fwn-proj-tag" style="font-size:10.5px;">oczekuje na przelew</span></td>
               <td class="num" id="bFwnSurplusAdd">0,00 zł</td>
             </tr>
             <tr class="ledger-total">
               <td class="ledger-sign">=</td>
-              <td>Saldo FWN na następny miesiąc</td>
+              <td>Faktyczne saldo FWN teraz <span id="bFwnActualStatus" class="tag tag-muted" style="font-size:10.5px;">bez przelewu</span></td>
               <td class="num text-primary" id="bFwnNext">0,00 zł</td>
+            </tr>
+            <tr id="bFwnProjectedRow">
+              <td class="ledger-sign">→</td>
+              <td class="muted" id="bFwnProjectedLabel">Prognoza po przelewie na koniec miesiąca</td>
+              <td class="num font-bold" id="bFwnProjectedVal">0,00 zł</td>
             </tr>
           </tbody>
         </table>
@@ -607,7 +612,7 @@
             <p class="section-sub">Porównanie kolejnych miesięcy w Twoim budżecie.</p>
           </div>
           <div class="legend">
-            <span class="legend-item"><span class="pill-dot" style="background:var(--border-subtle);border:1px solid var(--text-muted);"></span> Plan</span>
+            <span class="legend-item"><span style="display:inline-block;width:14px;height:2.5px;background:var(--danger);vertical-align:middle;"></span> Plan (próg)</span>
             <span class="legend-item"><span class="pill-dot" style="background:var(--chart-1);"></span> Wydatki bieżące</span>
             <span class="legend-item"><span class="pill-dot" style="background:var(--chart-3);"></span> FWN</span>
           </div>
@@ -674,6 +679,7 @@
         </div>
         <div id="invContextHint" class="muted" style="font-size:12px;"></div>
         <div class="limit-grid" id="invLimitsGrid"></div>
+        <div id="invLimitsHistory" class="row-flex hidden" style="gap:6px;flex-wrap:wrap;margin-top:6px;font-size:12px;"></div>
         <div id="invTaxOptBar" class="hidden" style="margin-top:8px;padding:10px 12px;border-radius:8px;background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.25);font-size:12.5px;"></div>
       </div>
 
@@ -687,7 +693,6 @@
           <div class="row-flex">
             <button type="button" id="openReadingsModalBtn" class="btn btn-sm btn-primary">📊 Wpisz odczyt / wpłatę</button>
             <button type="button" id="addAssetBtn" class="btn btn-sm">+ Nowa klasa aktywów</button>
-            <button type="button" id="applyRebalanceBtn" class="btn btn-sm btn-success">Zaksięguj wpłaty</button>
           </div>
         </div>
 
@@ -704,6 +709,15 @@
             <div class="segmented" id="invModeSeg">
               <button type="button" data-val="buy_only" class="active">Tylko zakupy</button>
               <button type="button" data-val="full">Kup i sprzedaj</button>
+            </div>
+          </div>
+          <div class="rebal-group">
+            <span class="rebal-group-label">Wpłacaj na</span>
+            <div class="segmented" id="invDepositTargetSeg">
+              <button type="button" data-val="all" class="active" title="Rozdzielaj nową wpłatę na wszystkie konta">Wszystkie</button>
+              <button type="button" data-val="ike" title="Kieruj nowe zakupy wyłącznie na konto IKE">IKE</button>
+              <button type="button" data-val="ikze" title="Kieruj nowe zakupy wyłącznie na konto IKZE">IKZE</button>
+              <button type="button" data-val="oki" title="Kieruj nowe zakupy wyłącznie na konto OKI">OKI</button>
             </div>
           </div>
           <div class="rebal-group">

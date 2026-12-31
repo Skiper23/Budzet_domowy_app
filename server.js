@@ -293,7 +293,8 @@ async function handleApi(req, res, url) {
       const deposit = Number(url.searchParams.get('deposit') || 0);
       const mode = url.searchParams.get('mode') === 'full' ? 'full' : 'buy_only';
       const wrapper = url.searchParams.get('wrapper') || 'all';
-      const data = db.getBootstrap(month, deposit, mode, wrapper);
+      const depositTarget = url.searchParams.get('depositTarget') || 'all';
+      const data = db.getBootstrap(month, deposit, mode, wrapper, depositTarget);
       data.currentUser = sessionUser;
       lastActiveMonth = data.month;
       const lanUrls = getLanUrls(activePort);
