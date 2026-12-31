@@ -1252,7 +1252,7 @@
             </td>
             <td class="num muted" title="Wyliczane automatycznie z wpłat/transakcji (zmiana przez „Wpisz odczyt / wpłatę” lub „Edytuj”)">${fmtPln(a.contributed_total)}</td>
             <td class="num muted" title="Wyliczane automatycznie z wpłat w kwartale">${fmtPln(a.contributed_quarter)}</td>
-            <td class="num"><input type="text" class="inline-edit inv-field" data-field="current_value" value="${a.current_value.toFixed(2).replace('.', ',')}" title="Odczyt wartości bieżącej z konta" /></td>
+            <td class="num font-bold" title="Aktualizuj przez „📊 Wpisz odczyt / wpłatę” lub operację w dzienniku">${fmtPln(a.current_value)}</td>
             <td class="num font-bold">${fmtPln(a.value_after)}</td>
             <td class="num ${retCls}" style="line-height:1.25;">
               <strong>${a.contributed_total > 0 ? fmtSignPct(a.return_pct) : '—'}</strong><br/>
