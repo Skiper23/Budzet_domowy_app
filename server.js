@@ -600,6 +600,12 @@ async function handleApi(req, res, url) {
       scheduleAutoBackup();
       return sendJson(res, 201, { ok: true });
     }
+    if (method === 'POST' && p === '/api/inflation/bulk') {
+      const body = await readJsonBody(req);
+      const resObj = db.bulkUpsertMonthlyInflation(body);
+      scheduleAutoBackup();
+      return sendJson(res, 201, resObj);
+    }
     if ((m = p.match(/^\/api\/inflation\/(\d{4}-\d{2})$/)) && method === 'DELETE') {
       db.deleteMonthlyInflation(m[1]);
       scheduleAutoBackup();

@@ -32,6 +32,7 @@ class BudgetDB {
     this.seedIfEmpty();
     this.ensureBaselinePlanHistory();
     this.ensureDefaultMeta();
+    this.ensureDefaultInflation();
   }
 
   close() {
@@ -2097,19 +2098,87 @@ class BudgetDB {
   }
 
   // --- MONTHLY INFLATION ---
+  ensureDefaultInflation() {
+    // Official Poland CPI (analogiczny miesiac roku poprzedniego = 100), 2021-10 .. 2026-11
+    const indices = [
+      106.8, 107.8, 108.6,
+      109.4, 108.5, 111.0, 112.4, 113.9, 115.5, 115.6, 116.1, 117.2, 117.9, 117.5, 116.6,
+      116.6, 118.4, 116.1, 114.7, 113.0, 111.5, 110.8, 110.1, 108.2, 106.6, 106.6, 106.2,
+      103.7, 102.8, 102.0, 102.4, 102.5, 102.6, 104.2, 104.3, 104.9, 105.0, 104.7, 104.7,
+      104.9, 104.9, 104.9, 104.3, 104.0, 104.1, 103.1, 102.9, 102.9, 102.8, 102.5, 102.4,
+      102.1, 102.1, 103.0, 103.2, 103.1, 102.5, 103.0, 103.4, 104.1, 103.5, 103.1
+    ];
+    const stmt = this.db.prepare('INSERT OR IGNORE INTO inflation_monthly (month, cpi_yoy_pct, note) VALUES (?, ?, ?)');
+    this.runInTransaction(() => {
+      let y = 2021;
+      let m = 10;
+      for (const idxVal of indices) {
+        const ym = `${y}-${String(m).padStart(2, '0')}`;
+        stmt.run(ym, round2(idxVal - 100), 'GUS');
+        m++;
+        if (m > 12) { m = 1; y++; }
+      }
+    });
+  }
+
+  _normalizeCpiValue(raw) {
+    const cleaned = String(raw || '').replace(/%/g, '').replace(/\s+/g, '').replace(',', '.');
+    const num = Number(cleaned);
+    if (!Number.isFinite(num)) return NaN;
+    // GUS format (rok poprzedni = 100): e.g. 103.1 -> +3.1%, 99.5 -> -0.5%
+    if (num >= 50 && num <= 200) return round2(num - 100);
+    return round2(num);
+  }
+
   getMonthlyInflation() {
     return this.db.prepare('SELECT month, cpi_yoy_pct, note FROM inflation_monthly ORDER BY month DESC').all();
   }
 
   upsertMonthlyInflation({ month, cpi_yoy_pct, note = '' }) {
     if (!/^\d{4}-\d{2}$/.test(month || '')) throw new Error('Podaj miesiąc w formacie RRRR-MM.');
-    const num = round2(cpi_yoy_pct);
-    if (!Number.isFinite(num) || num < -20 || num > 200) throw new Error('Podaj poprawną wartość inflacji r/r (%).');
+    const num = this._normalizeCpiValue(cpi_yoy_pct);
+    if (!Number.isFinite(num) || num < -50 || num > 200) throw new Error('Podaj poprawną wartość inflacji r/r (% lub indeks GUS np. 103,1).');
     this.db.prepare(`
       INSERT INTO inflation_monthly (month, cpi_yoy_pct, note)
       VALUES (?, ?, ?)
       ON CONFLICT(month) DO UPDATE SET cpi_yoy_pct = excluded.cpi_yoy_pct, note = excluded.note
     `).run(month, num, String(note || '').trim());
+  }
+
+  bulkUpsertMonthlyInflation({ startMonth, rawText, note = 'Excel/GUS' }) {
+    const lines = String(rawText || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    if (!lines.length) throw new Error('Wklej co najmniej jedną wartość inflacji.');
+    let curYm = /^\d{4}-\d{2}$/.test(startMonth || '') ? startMonth : null;
+
+    const nextYm = (ym) => {
+      const [yStr, mStr] = ym.split('-');
+      let y = Number(yStr), m = Number(mStr) + 1;
+      if (m > 12) { m = 1; y++; }
+      return `${y}-${String(m).padStart(2, '0')}`;
+    };
+
+    let count = 0;
+    this.runInTransaction(() => {
+      for (const line of lines) {
+        const parts = line.split(/[\t;]+/).map(p => p.trim()).filter(Boolean);
+        let month = null;
+        let valRaw = null;
+        if (parts.length >= 2 && /^\d{4}-\d{2}$/.test(parts[0])) {
+          month = parts[0];
+          valRaw = parts[1];
+        } else {
+          if (!curYm) throw new Error('Podaj miesiąc początkowy (RRRR-MM) dla wklejonej serii.');
+          month = curYm;
+          valRaw = parts[0];
+          curYm = nextYm(curYm);
+        }
+        const num = this._normalizeCpiValue(valRaw);
+        if (!Number.isFinite(num)) throw new Error(`Nieprawidłowa wartość w wierszu: "${line}"`);
+        this.upsertMonthlyInflation({ month, cpi_yoy_pct: num, note });
+        count++;
+      }
+    });
+    return { imported: count };
   }
 
   deleteMonthlyInflation(month) {

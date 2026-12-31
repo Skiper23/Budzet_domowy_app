@@ -782,15 +782,28 @@
         <div class="chart-box" id="invChartBox"></div>
 
         <details id="invInflationDetails" style="margin-top:8px;border-top:1px solid var(--border-subtle);padding-top:10px;">
-          <summary style="cursor:pointer;font-size:13px;font-weight:600;">Odczyty inflacji w Polsce (CPI r/r %) — ręczne miesięczne korekty (offline)</summary>
-          <p class="section-sub" style="margin:4px 0 10px;">Wpisuj oficjalne odczyty inflacji r/r dla kolejnych miesięcy (np. 4,7%). Dla miesięcy bez wpisu używana jest domyślna stopa CPI z paska powyżej.</p>
+          <summary style="cursor:pointer;font-size:13px;font-weight:600;">Odczyty inflacji w Polsce (CPI r/r %) — ręczne miesięczne korekty i import z Excela (offline)</summary>
+          <p class="section-sub" style="margin:4px 0 10px;">W bazie wgrano już historyczne odczyty GUS (od 2021-10 do 2026-11). Możesz wpisywać pojedyncze miesiące (np. <code>3,1</code> lub w formacie GUS <code>103,1</code>) albo wkleić całą kolumnę z Excela poniżej.</p>
           <form id="inflationForm" class="row-flex" style="gap:8px;flex-wrap:wrap;margin-bottom:10px;">
             <input id="infMonth" type="month" required style="width:155px;" />
-            <input id="infCpi" type="text" inputmode="decimal" placeholder="CPI r/r % (np. 4,7)" required style="width:150px;" />
-            <input id="infNote" type="text" placeholder="Notatka (opcjonalnie, np. GUS)" style="width:200px;" />
+            <input id="infCpi" type="text" inputmode="decimal" placeholder="CPI % lub GUS (np. 3,1 / 103,1)" required style="width:205px;" />
+            <input id="infNote" type="text" placeholder="Notatka (opcjonalnie, np. GUS)" style="width:190px;" />
             <button type="submit" class="btn btn-sm btn-primary">Zapisz odczyt</button>
           </form>
-          <div id="inflationList" class="row-flex" style="gap:6px;flex-wrap:wrap;"></div>
+          <form id="inflationBulkForm" class="row-flex" style="gap:8px;flex-wrap:wrap;align-items:flex-start;margin-bottom:10px;padding:8px;border-radius:8px;background:rgba(148,163,184,0.06);">
+            <div>
+              <label class="field-label" for="infBulkStartMonth" style="font-size:11px;">Od miesiąca</label>
+              <input id="infBulkStartMonth" type="month" style="width:155px;" />
+            </div>
+            <div style="flex:1;min-width:220px;">
+              <label class="field-label" for="infBulkText" style="font-size:11px;">Wklej kolumnę z Excela (np. 103,1 lub 3,1% w kolejnych liniach, albo RRRR-MM; wartość)</label>
+              <textarea id="infBulkText" rows="2" placeholder="103,1&#10;103,4&#10;lub: 2026-12; 103,2" style="width:100%;font-size:12px;"></textarea>
+            </div>
+            <div style="padding-top:18px;">
+              <button type="submit" class="btn btn-sm">Importuj serię</button>
+            </div>
+          </form>
+          <div id="inflationList" class="row-flex" style="gap:6px;flex-wrap:wrap;max-height:170px;overflow-y:auto;"></div>
         </details>
       </div>
 

@@ -64,10 +64,20 @@ test('BudgetDB getBudgetAnomalies detects category spikes vs 6m average', () => 
 test('BudgetDB stores monthly CPI readings and computes real_value on snapshots', () => {
   const { db, cleanup } = makeTempDb();
   try {
-    db.upsertMonthlyInflation({ month: '2026-06', cpi_yoy_pct: 6.0, note: 'GUS' });
+    const seeded = db.getMonthlyInflation();
+    assert.equal(seeded.length, 62);
+    assert.equal(seeded[0].month, '2026-11');
+    assert.equal(seeded[0].cpi_yoy_pct, 3.1);
+    assert.equal(seeded[seeded.length - 1].month, '2021-10');
+    assert.equal(seeded[seeded.length - 1].cpi_yoy_pct, 6.8);
+
+    const bulkRes = db.bulkUpsertMonthlyInflation({ startMonth: '2026-12', rawText: '103,5\n104,2' });
+    assert.equal(bulkRes.imported, 2);
     const rows = db.getMonthlyInflation();
-    assert.equal(rows.length, 1);
-    assert.equal(rows[0].cpi_yoy_pct, 6);
+    assert.equal(rows.length, 64);
+    assert.equal(rows.find(r => r.month === '2026-12').cpi_yoy_pct, 3.5);
+    assert.equal(rows.find(r => r.month === '2027-01').cpi_yoy_pct, 4.2);
+
     const inv = db.getInvestmentsData();
     assert.ok(inv.snapshots.length >= 2);
     assert.ok(inv.snapshots[inv.snapshots.length - 1].real_value < inv.snapshots[inv.snapshots.length - 1].total_value);

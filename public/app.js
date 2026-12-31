@@ -1600,6 +1600,13 @@
     const infList = $('inflationList');
     if (infList) {
       const rows = (data.investments.inflationMonthly || []);
+      if ($('infBulkStartMonth') && !$('infBulkStartMonth').value) {
+        const latestYm = rows[0] ? rows[0].month : currentCalendarMonth();
+        $('infBulkStartMonth').value = rows[0] ? shiftMonthKey(latestYm, 1) : latestYm;
+      }
+      if ($('infMonth') && !$('infMonth').value) {
+        $('infMonth').value = rows[0] ? shiftMonthKey(rows[0].month, 1) : currentCalendarMonth();
+      }
       infList.innerHTML = rows.length
         ? rows.map(r => `<span class="tag tag-muted">${esc(r.month)}: ${Number(r.cpi_yoy_pct).toFixed(1).replace('.', ',')}%${r.note ? ` (${esc(r.note)})` : ''} <button type="button" class="btn-link-xs del-inf-btn" data-month="${esc(r.month)}" style="margin-left:4px;color:var(--danger);">×</button></span>`).join('')
         : '<span class="muted" style="font-size:12px;">Brak własnych odczytów — używana jest domyślna stopa CPI z paska powyżej.</span>';
@@ -2838,11 +2845,27 @@
         e.preventDefault();
         const month = $('infMonth').value;
         const cpi = parseNum($('infCpi').value);
-        if (!month || Number.isNaN(cpi)) return toast('Podaj miesiąc i poprawną wartość CPI %.', 'err');
+        if (!month || Number.isNaN(cpi)) return toast('Podaj miesiąc i poprawną wartość CPI % lub indeks GUS.', 'err');
         await api('/api/inflation', { method: 'POST', body: { month, cpi_yoy_pct: cpi, note: $('infNote').value.trim() } });
         $('infCpi').value = ''; $('infNote').value = '';
         toast('Zapisano odczyt inflacji.');
         await reload();
+      });
+    }
+    if ($('inflationBulkForm')) {
+      $('inflationBulkForm').addEventListener('submit', async e => {
+        e.preventDefault();
+        const rawText = $('infBulkText').value.trim();
+        if (!rawText) return toast('Wklej wartości z Excela/GUS.', 'err');
+        try {
+          const res = await api('/api/inflation/bulk', {
+            method: 'POST',
+            body: { startMonth: $('infBulkStartMonth').value, rawText }
+          });
+          $('infBulkText').value = '';
+          toast(`Zaimportowano ${res.imported} odczytów inflacji.`);
+          await reload();
+        } catch (err) { toast(err.message, 'err'); }
       });
     }
     // Prevent action buttons inside collapsible <summary> from toggling the panel
