@@ -19,7 +19,7 @@
   let invDeposit = 0;
   let invMode = 'buy_only';
   let invWrapperFilter = 'all';
-  let invDepositTarget = 'all';
+  let invDepositTargets = new Set(['standard', 'ike', 'ikze', 'oki']);
   let invHorizonFilter = 'all';
   let invGroupByName = false;
   let invChartRange = 'all';
@@ -241,11 +241,12 @@
 
   // --- LOAD DATA ---
   async function reload() {
+    const depTargetParam = invDepositTargets.size === 4 ? 'all' : Array.from(invDepositTargets).join(',');
     const params = new URLSearchParams({
       deposit: String(invDeposit),
       mode: invMode,
       wrapper: invWrapperFilter,
-      depositTarget: invDepositTarget,
+      depositTarget: depTargetParam,
       horizon: invHorizonFilter
     });
     if (activeMonth) params.set('month', activeMonth);
@@ -1189,7 +1190,11 @@
 
     syncSegmented('#invWrapperSeg', invWrapperFilter);
     syncSegmented('#invModeSeg', invMode);
-    syncSegmented('#invDepositTargetSeg', invDepositTarget);
+    document.querySelectorAll('#invDepositTargetSeg button').forEach(b => {
+      const isOn = invDepositTargets.has(b.dataset.val);
+      b.classList.toggle('active', isOn);
+      b.classList.toggle('btn-primary', isOn);
+    });
     syncSegmented('#invHorizonSeg', invHorizonFilter);
     syncSegmented('#invGroupSeg', invGroupByName ? 'grouped' : 'split');
     $('invCpiInput').value = String(inv.settings.cpi_annual).replace('.', ',');
@@ -1286,24 +1291,56 @@
     const taxBar = $('invTaxOptBar');
     if (taxBar && inv.taxOptimization) {
       const tx = inv.taxOptimization;
+      const st = data.strategy;
+      const stHorLabels = { fwn_short: '0–2l FWN', medium_5_10: '5–10l Średni', long_retire: '10+l Emeryt.' };
+      const stHint = st && st.underweightedHorizon && st.underweightedHorizon !== 'all'
+        ? `Wg Strategii najbardziej niedoważony portfel: <strong>${esc(stHorLabels[st.underweightedHorizon] || st.underweightedHorizon)}</strong> · sugerowane konto: <strong>${esc(wrapperLabel(st.recommendedWrapper))}</strong>.`
+        : '';
       taxBar.classList.remove('hidden');
       taxBar.innerHTML = `
         <div class="row-flex" style="gap:10px;flex-wrap:wrap;justify-content:space-between;">
           <div>
-            <strong>Optymalizacja podatkowa IKE / IKZE:</strong> ${esc(tx.advice)}
+            <strong>Optymalizacja podatkowa OKI / IKE / IKZE:</strong> ${esc(tx.advice)}
+            ${stHint ? `<div style="margin-top:4px;">${stHint}</div>` : ''}
           </div>
-          <div class="row-flex" style="gap:8px;">
+          <div class="row-flex" style="gap:8px;flex-wrap:wrap;">
+            ${st ? `<button type="button" id="invApplyStrategyBtn" class="btn btn-sm btn-primary" title="Ustaw horyzont i docelowe konto wpłat zgodnie z Twoją kartą Strategia">⚡ Dopasuj wg Strategii</button>` : ''}
             <span class="tag tag-ok">Chroniony Belka: ${fmtPln(tx.belkaSavedPln)}</span>
             ${tx.potentialBelkaPln > 0 ? `<span class="tag tag-muted">Potencjalny Belka (Zwykłe): ${fmtPln(tx.potentialBelkaPln)}</span>` : ''}
           </div>
         </div>
       `;
+      if ($('invApplyStrategyBtn') && st) {
+        $('invApplyStrategyBtn').addEventListener('click', () => {
+          const w = st.recommendedWrapper || 'all';
+          invDepositTargets = w === 'all' ? new Set(['standard', 'ike', 'ikze', 'oki']) : new Set([w]);
+          invHorizonFilter = st.underweightedHorizon || 'all';
+          reload();
+          toast('Dopasowano portfel i konto wpłat wg Twojej Strategii.');
+        });
+      }
     }
 
     const sumW = inv.totals.target_weight;
     const warn = $('invWeightWarn');
-    warn.classList.toggle('hidden', inv.assets.length === 0 || Math.abs(sumW - 100) < 0.05);
-    warn.textContent = `Suma wag: ${fmtPct(sumW)} (cel 100%)`;
+    const byHorizon = {};
+    inv.assets.forEach(a => {
+      const h = a.horizon || 'medium_5_10';
+      byHorizon[h] = (byHorizon[h] || 0) + Number(a.target_weight || 0);
+    });
+    const horSums = Object.values(byHorizon);
+    const eachHorizon100 = invHorizonFilter === 'all' && horSums.length > 1 && horSums.every(w => Math.abs(w - 100) < 0.1 || Math.abs(w) < 0.05);
+    if (inv.assets.length === 0 || Math.abs(sumW - 100) < 0.05) {
+      warn.classList.add('hidden');
+    } else if (eachHorizon100) {
+      warn.classList.remove('hidden');
+      warn.className = 'tag tag-ok';
+      warn.textContent = `${horSums.filter(w => w > 0.05).length} portfele · każdy 100%`;
+    } else {
+      warn.classList.remove('hidden');
+      warn.className = 'tag tag-bad';
+      warn.textContent = `Suma wag: ${fmtPct(sumW)} (cel 100%)`;
+    }
 
     const bandAlert = $('invBandAlert');
     bandAlert.classList.toggle('hidden', m.outsideBandCount === 0);
@@ -2989,7 +3026,17 @@
       reload();
     });
     bindSegmented('#invWrapperSeg', val => { invWrapperFilter = val; reload(); });
-    bindSegmented('#invDepositTargetSeg', val => { invDepositTarget = val; reload(); });
+    document.querySelectorAll('#invDepositTargetSeg button').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const v = btn.dataset.val;
+        if (invDepositTargets.has(v)) {
+          if (invDepositTargets.size > 1) invDepositTargets.delete(v);
+        } else {
+          invDepositTargets.add(v);
+        }
+        reload();
+      });
+    });
     bindSegmented('#invHorizonSeg', val => { invHorizonFilter = val; reload(); });
     bindSegmented('#invChartRangeSeg', val => {
       invChartRange = val;
@@ -3569,7 +3616,8 @@
       $('stratApplyBtn').addEventListener('click', () => {
         const st = data.strategy;
         if (!st) return;
-        invDepositTarget = st.recommendedWrapper || 'all';
+        const w = st.recommendedWrapper || 'all';
+        invDepositTargets = w === 'all' ? new Set(['standard', 'ike', 'ikze', 'oki']) : new Set([w]);
         invHorizonFilter = st.underweightedHorizon || 'all';
         activeTab = 'inwestycje';
         renderHeader();

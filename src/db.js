@@ -901,8 +901,11 @@ class BudgetDB {
     const totalTargetWeight = round2(assets.reduce((s, a) => s + Number(a.target_weight || 0), 0));
     const totalAfterDeposit = round2(totalCurrentValue + safeDeposit);
 
-    const targetFilter = (depositTarget && depositTarget !== 'all') ? depositTarget : null;
-    const isEligible = (a) => !targetFilter || (a.account_wrapper || 'standard') === targetFilter;
+    const targetList = (depositTarget && depositTarget !== 'all')
+      ? String(depositTarget).split(',').map(s => s.trim()).filter(Boolean)
+      : [];
+    const targetSet = targetList.length ? new Set(targetList) : null;
+    const isEligible = (a) => !targetSet || targetSet.has(a.account_wrapper || 'standard');
     const trades = computeRebalanceTrades(assets, safeDeposit, mode, isEligible);
 
     // Statutory OKI (Ustawa z 3.07.2026, weszła w życie 1.01.2027):

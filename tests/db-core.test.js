@@ -82,6 +82,14 @@ test('BudgetDB getInvestmentsData computes rebalancing and Belka exemption', () 
     assert.equal(nonIkeBuys, 0);
     assert.ok(Math.abs(ikeBuys - 1000) < 0.05);
 
+    // Multi-target deposit ('ike,oki') excludes standard & ikze
+    db.addAsset({ name: 'ETF OKI Multi', color: '#2563eb', contributed_total: 500, current_value: 500, target_weight: 20, account_wrapper: 'oki' });
+    const invMulti = db.getInvestmentsData(1000, 'buy_only', 'all', 'ike,oki');
+    const stdBuys = invMulti.assets.filter(a => a.account_wrapper === 'standard').reduce((s, a) => s + a.trade_amount, 0);
+    const multiBuys = invMulti.assets.filter(a => a.account_wrapper === 'ike' || a.account_wrapper === 'oki').reduce((s, a) => s + a.trade_amount, 0);
+    assert.equal(stdBuys, 0);
+    assert.ok(Math.abs(multiBuys - 1000) < 0.05);
+
     // Statutory OKI 100k total / 25k savings sub-limit / 0.85% asset tax on excess
     db.addAsset({ name: 'EDO na OKI', color: '#15803d', contributed_total: 30000, current_value: 30000, target_weight: 0, account_wrapper: 'oki', asset_kind: 'bonds_treasury' });
     db.addAsset({ name: 'ETF PL na OKI', color: '#1e3a5f', contributed_total: 60000, current_value: 60000, target_weight: 0, account_wrapper: 'oki', asset_kind: 'etf_pl', pl_share_pct: 80 });
