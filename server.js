@@ -108,16 +108,38 @@ function writeBackupFile(month, isAuto = false) {
   const now = new Date();
   const pad = n => String(n).padStart(2, '0');
   const dayStamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const timeStamp = `${pad(now.getHours())}${pad(now.getMinutes())}`;
 
   const latestPath = path.join(BACKUP_DIR, 'Budzet_auto_latest.xlsx');
   fs.writeFileSync(latestPath, buf);
 
   let savedName = 'Budzet_auto_latest.xlsx';
   let savedPath = latestPath;
-  if (!isAuto) {
-    // Max 1 dated copy per day + keep at most MAX_DAILY_BACKUPS (10)
-    savedName = `Budzet_${dayStamp}.xlsx`;
-    savedPath = path.join(BACKUP_DIR, savedName);
+  const dailyName = `Budzet_${dayStamp}.xlsx`;
+  const dailyPath = path.join(BACKUP_DIR, dailyName);
+
+  if (isAuto) {
+    // Auto-backup creates 1 daily snapshot if today's copy does not exist yet (never overwrites)
+    if (!fs.existsSync(dailyPath)) {
+      fs.writeFileSync(dailyPath, buf);
+      rotateDailyBackups();
+    }
+  } else {
+    // Manual backup never overwrites an existing file from today: appends _HHMM if needed
+    if (!fs.existsSync(dailyPath)) {
+      savedName = dailyName;
+      savedPath = dailyPath;
+    } else {
+      let candidate = `Budzet_${dayStamp}_${timeStamp}.xlsx`;
+      let candidatePath = path.join(BACKUP_DIR, candidate);
+      let idx = 1;
+      while (fs.existsSync(candidatePath)) {
+        candidate = `Budzet_${dayStamp}_${timeStamp}_${idx++}.xlsx`;
+        candidatePath = path.join(BACKUP_DIR, candidate);
+      }
+      savedName = candidate;
+      savedPath = candidatePath;
+    }
     fs.writeFileSync(savedPath, buf);
     rotateDailyBackups();
   }
@@ -294,7 +316,8 @@ async function handleApi(req, res, url) {
       const mode = url.searchParams.get('mode') === 'full' ? 'full' : 'buy_only';
       const wrapper = url.searchParams.get('wrapper') || 'all';
       const depositTarget = url.searchParams.get('depositTarget') || 'all';
-      const data = db.getBootstrap(month, deposit, mode, wrapper, depositTarget);
+      const horizon = url.searchParams.get('horizon') || 'all';
+      const data = db.getBootstrap(month, deposit, mode, wrapper, depositTarget, horizon);
       data.currentUser = sessionUser;
       lastActiveMonth = data.month;
       const lanUrls = getLanUrls(activePort);
@@ -378,6 +401,12 @@ async function handleApi(req, res, url) {
     if ((m = p.match(/^\/api\/month-settings\/(\d{4}-\d{2})\/execute-transfers$/)) && method === 'POST') {
       const body = await readJsonBody(req);
       const summary = db.executeMonthTransfers(m[1], body.target);
+      scheduleAutoBackup(m[1]);
+      return sendJson(res, 200, summary);
+    }
+    if ((m = p.match(/^\/api\/month-settings\/(\d{4}-\d{2})\/fwn-to-cushion$/)) && method === 'POST') {
+      const body = await readJsonBody(req);
+      const summary = db.transferFwnExcessToCushion(m[1], body.amount);
       scheduleAutoBackup(m[1]);
       return sendJson(res, 200, summary);
     }

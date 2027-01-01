@@ -7,7 +7,8 @@ const {
   prevMonthKey,
   quarterOfMonth,
   computeXirr,
-  computeTwr
+  computeTwr,
+  computeRebalanceTrades
 } = require('../src/finance-math');
 
 test('round2 rounds to 2 decimal places', () => {
@@ -41,4 +42,14 @@ test('computeTwr chains sub-period Modified Dietz returns', () => {
   assert.ok(res.twrPct !== null);
   assert.ok(res.twrPct > 20, `Expected >20%, got ${res.twrPct}`);
   assert.ok(res.annualizedTwrPct !== null);
+});
+
+test('computeRebalanceTrades allocates buy_only deposits to eligible assets and sums to deposit', () => {
+  const items = [
+    { current_value: 8000, target_weight: 50, wrapper: 'standard' },
+    { current_value: 1000, target_weight: 50, wrapper: 'ike' }
+  ];
+  const trades = computeRebalanceTrades(items, 1000, 'buy_only', it => it.wrapper === 'ike');
+  assert.equal(trades[0], 0);
+  assert.equal(trades[1], 1000);
 });

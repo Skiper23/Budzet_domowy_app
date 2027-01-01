@@ -70,6 +70,9 @@
         <button type="button" class="tab-btn" data-tab="konto">
           <span>Stan Konta</span>
         </button>
+        <button type="button" class="tab-btn" data-tab="strategia">
+          <span>Strategia</span>
+        </button>
       </nav>
     </header>
 
@@ -119,8 +122,7 @@
       <div class="card card-pad space-y">
         <div class="row-flex">
           <div>
-            <h2 class="section-title">Szybkie dodawanie wydatku</h2>
-            <p class="section-sub">Podpowiedzi kategorii i FWN działają na żywo. Zapisujesz klawiszem <strong>Enter</strong>.</p>
+            <h2 class="section-title">Szybkie dodawanie wydatku <span class="help-tip" data-tip="Podpowiedzi kategorii i FWN działają na żywo. Zapisujesz klawiszem Enter.">?</span></h2>
           </div>
           <div class="spacer"></div>
           <button type="button" id="openNewSplitBtn" class="btn btn-sm">✂ Rozbij paragon (Split)</button>
@@ -341,8 +343,7 @@
       <div class="card">
         <div class="card-header">
           <div>
-            <h2 class="section-title">Plan vs Wykonanie</h2>
-            <p class="section-sub">Porównanie wydatków bieżących z przyjętymi normami miesięcznymi</p>
+            <h2 class="section-title">Plan vs Wykonanie <span class="help-tip" data-tip="Porównanie wydatków bieżących z przyjętymi normami miesięcznymi.">?</span></h2>
           </div>
           <div class="row-flex">
             <span class="tag tag-muted" id="budgetMonthBadge">—</span>
@@ -370,8 +371,7 @@
       <div class="card card-pad space-y">
         <div class="row-flex" style="justify-content:space-between;">
           <div>
-            <h2 class="section-title">Przepływ przychodu w miesiącu</h2>
-            <p class="section-sub"><strong>Stopa oszczędności</strong> = jaka część Twojego przychodu zostaje na przyszłość (inwestycje + odpis FWN)</p>
+            <h2 class="section-title">Przepływ przychodu w miesiącu <span class="help-tip" data-tip="Stopa oszczędności pokazuje, jaka część przychodu zostaje na przyszłość (inwestycje + odpis FWN).">?</span></h2>
           </div>
           <div class="row-flex">
             <span class="tag tag-muted" id="bInvestRateBadge" style="font-size:12px;padding:3px 9px;" title="Tylko inwestycje podzielone przez przychód">Inwestowanie: 0,0%</span>
@@ -386,8 +386,7 @@
       <div class="card">
         <div class="card-header">
           <div>
-            <h2 class="section-title">Bilans miesiąca i podział nadwyżki</h2>
-            <p class="section-sub">Kwoty w ramkach możesz kliknąć i edytować bezpośrednio</p>
+            <h2 class="section-title">Bilans miesiąca i podział nadwyżki <span class="help-tip" data-tip="Kwoty w ramkach możesz kliknąć i edytować bezpośrednio.">?</span></h2>
           </div>
           <div class="row-flex">
             <label for="msStartBal" class="muted" style="font-size:12.5px;">Saldo startowe:</label>
@@ -472,10 +471,12 @@
       <div class="card">
         <div class="card-header">
           <div>
-            <h2 class="section-title">Rachunek FWN (Fundusz Wydatków Nieregularnych)</h2>
-            <p class="section-sub">Saldo początkowe, wydatki nieregularne i stan na kolejny miesiąc</p>
+            <h2 class="section-title">Rachunek FWN <span class="help-tip" data-tip="Fundusz Wydatków Nieregularnych: saldo początkowe, wydatki nieregularne i stan na kolejny miesiąc.">?</span></h2>
           </div>
-          <span class="tag tag-fwn" id="fwnCountTag">0 wydatków</span>
+          <div class="row-flex" style="gap:8px;">
+            <button type="button" id="openFwnPlanBtn" class="btn btn-sm">⚙ Rozpisz roczną składkę FWN</button>
+            <span class="tag tag-fwn" id="fwnCountTag">0 wydatków</span>
+          </div>
         </div>
         <table class="ledger-table">
           <tbody>
@@ -521,14 +522,14 @@
             </tr>
           </tbody>
         </table>
+        <div id="bFwnCeilingAlert" style="margin:10px 16px 14px;padding:10px 12px;border-radius:8px;font-size:12.5px;"></div>
       </div>
 
       <!-- 5b. Oddzielny panel: Inwestycje w tym miesiącu (poza budżetem miesięcznym) -->
       <div class="card card-pad" id="bInvestPanel">
         <div class="row-flex" style="justify-content:space-between;flex-wrap:wrap;gap:10px;">
           <div>
-            <h2 class="section-title">Inwestycje w tym miesiącu (poza budżetem miesięcznym)</h2>
-            <p class="section-sub">Środki inwestowane nie obciążają planu wydatków bieżących — są śledzone osobno poniżej.</p>
+            <h2 class="section-title">Inwestycje w tym miesiącu <span class="help-tip" data-tip="Środki inwestowane nie obciążają planu wydatków bieżących — są śledzone osobno poza budżetem.">?</span></h2>
           </div>
           <div class="row-flex" style="gap:12px;flex-wrap:wrap;">
             <span class="tag tag-muted">Zainwestowano w mies.: <strong id="bInvestedMonthVal">0,00 zł</strong></span>
@@ -541,8 +542,7 @@
       <div class="card">
         <div class="card-header">
           <div>
-            <h2 class="section-title">Przelewy na koniec miesiąca</h2>
-            <p class="section-sub">Podsumowanie kwot do przelania na lokatę FWN i konto inwestycyjne</p>
+            <h2 class="section-title">Przelewy na koniec miesiąca <span class="help-tip" data-tip="Podsumowanie kwot do przelania na konto FWN (lub wyrównania z FWN na ROR) oraz na inwestycje.">?</span></h2>
           </div>
         </div>
         <div class="table-wrap">
@@ -590,8 +590,7 @@
       <div class="card">
         <div class="card-header">
           <div>
-            <h3 class="section-title">Zestawienie okresów</h3>
-            <p class="section-sub">Porównanie poprzednich miesięcy, kwartałów lub lat (kliknij miesiąc, aby do niego przejść)</p>
+            <h3 class="section-title">Zestawienie okresów <span class="help-tip" data-tip="Porównanie poprzednich miesięcy, kwartałów lub lat (kliknij miesiąc, aby do niego przejść).">?</span></h3>
           </div>
           <div class="segmented" id="periodGranSeg">
             <button type="button" data-val="months" class="active">Ostatnie 6 mies.</button>
@@ -608,8 +607,7 @@
       <div class="card card-pad space-y">
         <div class="row-flex" style="justify-content:space-between;">
           <div>
-            <h3 class="section-title">Trend wydatków vs Plan miesięczny</h3>
-            <p class="section-sub">Porównanie kolejnych miesięcy w Twoim budżecie.</p>
+            <h3 class="section-title">Trend wydatków vs Plan miesięczny <span class="help-tip" data-tip="Czerwona linia wyznacza próg planu miesięcznego nad słupkami wydatków.">?</span></h3>
           </div>
           <div class="legend">
             <span class="legend-item"><span style="display:inline-block;width:14px;height:2.5px;background:var(--danger);vertical-align:middle;"></span> Plan (próg)</span>
@@ -624,8 +622,7 @@
       <div class="card">
         <div class="card-header">
           <div>
-            <h3 class="section-title">Historia zmian norm budżetu</h3>
-            <p class="section-sub">Rejestr zmian limitów kategorii i planu łącznego.</p>
+            <h3 class="section-title">Historia zmian norm budżetu <span class="help-tip" data-tip="Rejestr zmian limitów kategorii i planu łącznego.">?</span></h3>
           </div>
           <button type="button" id="toggleAllHistoryBtn" class="btn btn-sm hidden">Pokaż wszystkie</button>
         </div>
@@ -661,7 +658,7 @@
               <button type="button" data-val="standard">Zwykłe</button>
               <button type="button" data-val="ike">IKE</button>
               <button type="button" data-val="ikze">IKZE</button>
-              <button type="button" data-val="oki">OKI (przyszłe)</button>
+              <button type="button" data-val="oki">OKI</button>
             </div>
           </div>
           <div class="param-group">
@@ -680,6 +677,7 @@
         <div id="invContextHint" class="muted" style="font-size:12px;"></div>
         <div class="limit-grid" id="invLimitsGrid"></div>
         <div id="invLimitsHistory" class="row-flex hidden" style="gap:6px;flex-wrap:wrap;margin-top:6px;font-size:12px;"></div>
+        <div id="invHorizonGrid" class="horizon-grid" style="margin-top:10px;"></div>
         <div id="invTaxOptBar" class="hidden" style="margin-top:8px;padding:10px 12px;border-radius:8px;background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.25);font-size:12.5px;"></div>
       </div>
 
@@ -687,8 +685,7 @@
       <div class="card inv-workspace">
         <div class="card-header">
           <div>
-            <h2 class="section-title">Portfel i rebalancing</h2>
-            <p class="section-sub">Wkład i wycena aktualizują się przez <strong>📊 Wpisz odczyt / wpłatę</strong> lub <strong>Zaksięguj wpłaty</strong> (w tabeli edytujesz tylko <em>Cel %</em>).</p>
+            <h2 class="section-title">Portfel i rebalancing <span class="help-tip" data-tip="Wkład i wycena aktualizują się przez przycisk Wpisz odczyt / wpłatę lub + Kup (w tabeli edytujesz tylko Cel %).">?</span></h2>
           </div>
           <div class="row-flex">
             <button type="button" id="openReadingsModalBtn" class="btn btn-sm btn-primary">📊 Wpisz odczyt / wpłatę</button>
@@ -718,6 +715,15 @@
               <button type="button" data-val="ike" title="Kieruj nowe zakupy wyłącznie na konto IKE">IKE</button>
               <button type="button" data-val="ikze" title="Kieruj nowe zakupy wyłącznie na konto IKZE">IKZE</button>
               <button type="button" data-val="oki" title="Kieruj nowe zakupy wyłącznie na konto OKI">OKI</button>
+            </div>
+          </div>
+          <div class="rebal-group">
+            <span class="rebal-group-label">Horyzont</span>
+            <div class="segmented" id="invHorizonSeg">
+              <button type="button" data-val="all" class="active">Wszystkie</button>
+              <button type="button" data-val="fwn_short">0–2l FWN</button>
+              <button type="button" data-val="medium_5_10">5–10l Średni</button>
+              <button type="button" data-val="long_retire">10+l Emeryt.</button>
             </div>
           </div>
           <div class="rebal-group">
@@ -799,13 +805,19 @@
       <div class="card card-pad space-y">
         <div class="row-flex" style="justify-content:space-between;">
           <div>
-            <h3 class="section-title">Wartość portfela vs Wkład własny</h3>
-            <p class="section-sub">Różnica między liniami pokazuje wypracowany zysk inwestycyjny w czasie.</p>
+            <h3 class="section-title">Wartość portfela vs Wkład własny <span class="help-tip" data-tip="Różnica między liniami pokazuje wypracowany zysk nominalny i realny (po inflacji CPI).">?</span></h3>
           </div>
-          <div class="legend">
-            <span class="legend-item"><span class="pill-dot" style="background:var(--chart-1);"></span> Wartość portfela</span>
-            <span class="legend-item"><span class="pill-dot" style="background:var(--success);"></span> Wartość realna (po CPI)</span>
-            <span class="legend-item"><span class="pill-dot" style="background:var(--text-muted);"></span> Wkład własny</span>
+          <div class="legend" style="gap:10px;align-items:center;">
+            <div class="segmented" id="invChartRangeSeg" style="margin-right:6px;">
+              <button type="button" data-val="3m">3M</button>
+              <button type="button" data-val="6m">6M</button>
+              <button type="button" data-val="1y">1R</button>
+              <button type="button" data-val="ytd">YTD</button>
+              <button type="button" data-val="all" class="active">Wszystko</button>
+            </div>
+            <span class="legend-item"><span class="pill-dot" style="background:var(--chart-1);"></span> Portfel</span>
+            <span class="legend-item"><span class="pill-dot" style="background:var(--success);"></span> Realna (CPI)</span>
+            <span class="legend-item"><span class="pill-dot" style="background:var(--text-muted);"></span> Wkład</span>
           </div>
         </div>
         <div class="chart-box" id="invChartBox"></div>
@@ -900,8 +912,7 @@
     <section id="tab-przychody" class="tab-panel hidden space-y">
       <div class="card card-pad space-y">
         <div>
-          <h2 class="section-title">Dodaj przychód</h2>
-          <p class="section-sub">Zmiany automatycznie aktualizują <strong>Budżet &amp; FWN</strong> i wyliczaną nadwyżkę.</p>
+          <h2 class="section-title">Dodaj przychód <span class="help-tip" data-tip="Zmiany automatycznie aktualizują Budżet & FWN oraz wyliczaną nadwyżkę.">?</span></h2>
         </div>
         <form id="incomeForm" class="grid grid-income-form">
           <div>
@@ -984,8 +995,7 @@
 
       <div class="row-flex" style="justify-content:space-between;">
         <div>
-          <h2 class="section-title">Konta, lokaty FWN i zobowiązania</h2>
-          <p class="section-sub">Ustaw oprocentowanie roczne i datę końca promocji lokaty — aplikacja przypomni przed zakończeniem.</p>
+          <h2 class="section-title">Konta, lokaty FWN i zobowiązania <span class="help-tip" data-tip="Ustaw oprocentowanie roczne i datę końca promocji lokaty — aplikacja przypomni przed zakończeniem.">?</span></h2>
         </div>
         <div class="row-flex">
           <button type="button" id="addAccountBtn" class="btn btn-sm">+ Konto / lokata</button>
@@ -1068,6 +1078,72 @@
           <div id="fboFeedList" class="fbo-feed-list">
             <div class="empty-state" style="padding:16px;">Kliknij <strong>„Odśwież wpisy z marciniwuc.com”</strong>, aby pobrać najnowsze artykuły i rankingi.</div>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 6: STRATEGIA I PLAN INWESTYCYJNY -->
+    <section id="tab-strategia" class="tab-panel hidden space-y">
+      <div class="card card-pad space-y">
+        <div class="row-flex" style="justify-content:space-between;align-items:flex-start;">
+          <div>
+            <h2 class="section-title">Twój plan i filozofia portfela <span class="help-tip" data-tip="Zapisz własnymi słowami po co inwestujesz i jak dzielisz majątek między horyzonty — automat dopasuje podpowiedzi.">?</span></h2>
+          </div>
+        </div>
+        <form id="stratForm" class="space-y">
+          <div>
+            <label class="field-label" for="stratManifest">Mój manifest inwestycyjny (krótko i po ludzku)</label>
+            <textarea id="stratManifest" rows="3" style="width:100%;" placeholder="Np. Buduję poduszkę FWN na 6 mies., następnie cel 5–10 lat na OKI, a długoterminowo emeryturę na IKE/IKZE..."></textarea>
+          </div>
+          <div class="grid grid-4" style="gap:12px;">
+            <div>
+              <label class="field-label" for="stratFwnPct">Cel 0–2l FWN (%)</label>
+              <input id="stratFwnPct" type="text" inputmode="decimal" value="15" />
+            </div>
+            <div>
+              <label class="field-label" for="stratMedPct">Cel 5–10l Średni (%)</label>
+              <input id="stratMedPct" type="text" inputmode="decimal" value="35" />
+            </div>
+            <div>
+              <label class="field-label" for="stratLongPct">Cel 10+l Emerytura (%)</label>
+              <input id="stratLongPct" type="text" inputmode="decimal" value="50" />
+            </div>
+            <div>
+              <label class="field-label" for="stratTaxPriority">Kolejność kont podatkowych</label>
+              <select id="stratTaxPriority">
+                <option value="oki_ike_ikze" selected>OKI (5–10l) → IKE → IKZE</option>
+                <option value="ikze_ike_oki">IKZE → IKE → OKI</option>
+                <option value="ike_ikze_oki">IKE → IKZE → OKI</option>
+              </select>
+            </div>
+          </div>
+          <div class="row-flex" style="justify-content:flex-end;">
+            <button type="submit" class="btn btn-primary">Zapisz mój plan</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="card card-pad space-y">
+        <div class="row-flex" style="justify-content:space-between;flex-wrap:wrap;gap:10px;">
+          <div>
+            <h2 class="section-title">Co podpowiada automat na dziś <span class="help-tip" data-tip="Porównanie Twojego aktualnego portfela z planem horyzontów oraz limitami IKE / IKZE / OKI.">?</span></h2>
+          </div>
+          <button type="button" id="stratApplyBtn" class="btn btn-sm btn-primary">⚡ Zastosuj sugestię w Inwestycjach</button>
+        </div>
+        <div id="stratNarrativeBox" class="space-y" style="padding:12px 14px;border-radius:10px;background:var(--surface-alt);border:1px solid var(--border-subtle);line-height:1.55;"></div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Koszyk / Horyzont</th>
+                <th class="num">Wartość</th>
+                <th class="num">Aktualny udział</th>
+                <th class="num">Twój cel %</th>
+                <th class="num">Odchylenie</th>
+              </tr>
+            </thead>
+            <tbody id="stratComparisonBody"></tbody>
+          </table>
         </div>
       </div>
     </section>
@@ -1331,11 +1407,12 @@
           <div class="table-wrap">
             <table>
               <thead>
-                <tr><th>Kategoria</th><th>Grupa</th><th class="num">Plan/mies. (zł)</th><th class="num">Akcja</th></tr>
+                <tr><th>Kategoria</th><th>Grupa</th><th class="num">Plan (mies. / FWN rok)</th><th class="num">Akcja</th></tr>
               </thead>
               <tbody id="setPlansBody"></tbody>
             </table>
           </div>
+          <div id="fwnAnnualSummaryBar" class="row-flex" style="justify-content:space-between;flex-wrap:wrap;gap:8px;padding:8px 10px;border-radius:8px;background:var(--surface-alt);border:1px solid var(--border-subtle);font-size:12.5px;"></div>
           <form id="addCatForm" class="grid grid-3" style="padding-top:8px;border-top:1px solid var(--border-subtle);">
             <input id="newCatName" type="text" placeholder="Nowa kategoria..." required />
             <select id="newCatGroup">
@@ -1345,6 +1422,20 @@
             <div class="row-flex">
               <input id="newCatPlan" type="text" inputmode="decimal" placeholder="Plan (zł)" style="flex:1;" />
               <button type="submit" class="btn btn-primary btn-sm">Dodaj</button>
+            </div>
+          </form>
+          <form id="setLimitsForm" class="space-y" style="padding-top:12px;border-top:1px solid var(--border-subtle);">
+            <div class="row-flex" style="justify-content:space-between;">
+              <strong style="font-size:13px;">Limity podatkowe (IKE / IKZE / OKI) i Poduszka</strong>
+              <button type="submit" class="btn btn-sm btn-primary">Zapisz limity</button>
+            </div>
+            <div class="grid grid-3" style="gap:8px;">
+              <div><label class="field-label" for="setIkeLimit">Limit IKE (zł/rok)</label><input id="setIkeLimit" type="text" inputmode="decimal" /></div>
+              <div><label class="field-label" for="setIkzeLimit">Limit IKZE (zł/rok)</label><input id="setIkzeLimit" type="text" inputmode="decimal" /></div>
+              <div><label class="field-label" for="setCushionMonths">Cel poduszki (mies.)</label><input id="setCushionMonths" type="text" inputmode="decimal" /></div>
+              <div><label class="field-label" for="setOkiLimit">Limit OKI łącznie (zł)</label><input id="setOkiLimit" type="text" inputmode="decimal" /></div>
+              <div><label class="field-label" for="setOkiSavLimit">Sub-limit OKI oblig./got. (zł)</label><input id="setOkiSavLimit" type="text" inputmode="decimal" /></div>
+              <div><label class="field-label" for="setOkiTaxRate">Podatek OKI nadwyżki (%)</label><input id="setOkiTaxRate" type="text" inputmode="decimal" /></div>
             </div>
           </form>
         </div>
@@ -1492,9 +1583,34 @@
             <button type="button" data-val="standard" class="active" style="flex:1;">Zwykłe</button>
             <button type="button" data-val="ike" style="flex:1;">IKE (0%)</button>
             <button type="button" data-val="ikze" style="flex:1;">IKZE (0%)</button>
-            <button type="button" data-val="oki" style="flex:1;">OKI (przyszłe)</button>
+            <button type="button" data-val="oki" style="flex:1;">OKI (100k/25k)</button>
           </div>
           <div id="assetWrapperDesc" class="muted" style="font-size:11.5px;margin-top:4px;">Konto zwykłe: od zysków naliczany jest podatek Belki (19%).</div>
+        </div>
+        <div class="grid grid-2">
+          <div>
+            <label class="field-label" for="assetKind">Rodzaj aktywa (klasyfikacja OKI)</label>
+            <select id="assetKind">
+              <option value="equity_pl">Akcje / ETF PL (pula 100 tys. zł)</option>
+              <option value="etf_pl">ETF z udziałem polskim (% polskości)</option>
+              <option value="bonds_corp">Obligacje korporacyjne (pula 100 tys. zł)</option>
+              <option value="bonds_treasury">Obligacje skarbowe (sub-pula 25 tys. zł)</option>
+              <option value="savings">Lokata / gotówka (sub-pula 25 tys. zł)</option>
+              <option value="equity_foreign">Zagraniczne akcje / ETF (poza ulgą OKI)</option>
+            </select>
+          </div>
+          <div id="assetPlShareWrap" class="hidden">
+            <label class="field-label" for="assetPlShare">% polskości ETF (min. 50% dla OKI)</label>
+            <input id="assetPlShare" type="text" inputmode="decimal" value="100" placeholder="np. 100" />
+          </div>
+        </div>
+        <div>
+          <label class="field-label" for="assetHorizon">Koszyk / Horyzont czasowy (w stylu myFund)</label>
+          <select id="assetHorizon">
+            <option value="fwn_short">FWN / Poduszka (0–2 lata — płynne środki)</option>
+            <option value="medium_5_10">Średni termin (5–10 lat — np. OKI / cel średni)</option>
+            <option value="long_retire">Długi termin / Emerytura (10+ lat — IKE / IKZE)</option>
+          </select>
         </div>
         <div class="grid grid-3">
           <div>

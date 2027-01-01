@@ -144,11 +144,51 @@
     return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
   }
 
+  const WRAPPER_LABELS = {
+    ike: 'IKE · 0%',
+    ikze: 'IKZE · 0%',
+    oki: 'OKI · 100k/25k',
+    standard: 'Zwykłe'
+  };
+
   function wrapperLabel(w) {
-    if (w === 'ike') return 'IKE · 0%';
-    if (w === 'ikze') return 'IKZE · 0%';
-    if (w === 'oki') return 'OKI · przyszłe';
-    return 'Zwykłe';
+    return WRAPPER_LABELS[w] || 'Zwykłe';
+  }
+
+  function syncSegmented(selector, activeVal) {
+    document.querySelectorAll(`${selector} button`).forEach(b => b.classList.toggle('active', b.dataset.val === activeVal));
+  }
+
+  function bindSegmented(selector, onChange) {
+    document.querySelectorAll(`${selector} button`).forEach(btn => {
+      btn.addEventListener('click', () => onChange(btn.dataset.val, btn));
+    });
+  }
+
+  function computeRebalanceTrades(items, deposit = 0, mode = 'buy_only') {
+    const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
+    const safeDep = r2(Math.max(0, Number(deposit) || 0));
+    const totCur = r2(items.reduce((s, g) => s + Number(g.current_value || 0), 0));
+    const totW = r2(items.reduce((s, g) => s + Number(g.target_weight || 0), 0));
+    const totAfter = r2(totCur + safeDep);
+    const diffs = items.map(g => (totW > 0 ? totAfter * (Number(g.target_weight || 0) / totW) : 0) - Number(g.current_value || 0));
+    const trades = new Array(items.length).fill(0);
+    if (mode === 'full') {
+      diffs.forEach((d, i) => { trades[i] = r2(d); });
+      return trades;
+    }
+    if (safeDep <= 0 || !items.length) return trades;
+    const pos = diffs.map((d, i) => ({ i, need: Math.max(0, d) })).filter(x => x.need > 0);
+    const sumNeed = pos.reduce((s, x) => s + x.need, 0);
+    if (sumNeed > 0) pos.forEach(p => { trades[p.i] = r2(safeDep * (p.need / sumNeed)); });
+    else if (totW > 0) items.forEach((g, i) => { trades[i] = r2(safeDep * (Number(g.target_weight || 0) / totW)); });
+    const res = r2(safeDep - r2(trades.reduce((s, v) => s + v, 0)));
+    if (Math.abs(res) > 0) {
+      let maxI = 0;
+      for (let i = 1; i < trades.length; i++) if (trades[i] > trades[maxI]) maxI = i;
+      trades[maxI] = r2(trades[maxI] + res);
+    }
+    return trades;
   }
 
   function defaultDateForMonth(month) {
@@ -173,6 +213,9 @@
     currentCalendarMonth,
     shiftMonthKey,
     wrapperLabel,
+    syncSegmented,
+    bindSegmented,
+    computeRebalanceTrades,
     defaultDateForMonth
   };
 })(window);

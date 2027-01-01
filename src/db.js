@@ -13,7 +13,8 @@ const {
   quarterOfMonth,
   prevMonthKey,
   computeXirr,
-  computeTwr
+  computeTwr,
+  computeRebalanceTrades
 } = require('./finance-math');
 
 class BudgetDB {
@@ -246,6 +247,15 @@ class BudgetDB {
     if (!hasCol('incomes', 'owner_id')) {
       this.db.exec('ALTER TABLE incomes ADD COLUMN owner_id INTEGER DEFAULT NULL;');
     }
+    if (!hasCol('investment_assets', 'asset_kind')) {
+      this.db.exec("ALTER TABLE investment_assets ADD COLUMN asset_kind TEXT NOT NULL DEFAULT 'equity_pl';");
+    }
+    if (!hasCol('investment_assets', 'pl_share_pct')) {
+      this.db.exec('ALTER TABLE investment_assets ADD COLUMN pl_share_pct REAL NOT NULL DEFAULT 100;');
+    }
+    if (!hasCol('investment_assets', 'horizon')) {
+      this.db.exec("ALTER TABLE investment_assets ADD COLUMN horizon TEXT NOT NULL DEFAULT 'long_retire';");
+    }
 
     // Allow the same asset class name on different account wrappers (e.g., Zwykłe + IKE + IKZE)
     const tblDef = this.db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='investment_assets'").get();
@@ -288,7 +298,14 @@ class BudgetDB {
       ike_limit: '28260',
       ikze_limit: '11304',
       oki_limit: '100000',
-      cushion_target_months: '6'
+      oki_savings_limit: '25000',
+      oki_asset_tax_rate: '0.85',
+      cushion_target_months: '6',
+      strategy_manifest: 'Buduję najpierw bezpieczny bufor FWN (0–2 lata), nadwyżki lokuję w średnioterminowe cele 5–10 lat na OKI, a długoterminowo buduję kapitał emerytalny na IKE i IKZE.',
+      strategy_horizon_fwn_pct: '15',
+      strategy_horizon_med_pct: '35',
+      strategy_horizon_long_pct: '50',
+      strategy_tax_priority: 'oki_ike_ikze'
     };
     for (const [k, v] of Object.entries(defaults)) {
       if (this.getMeta(k, null) === null) this.setMeta(k, v);
@@ -302,16 +319,33 @@ class BudgetDB {
       ike_limit: Number(this.getMeta('ike_limit', '28260')) || 28260,
       ikze_limit: Number(this.getMeta('ikze_limit', '11304')) || 11304,
       oki_limit: Number(this.getMeta('oki_limit', '100000')) || 100000,
-      cushion_target_months: Number(this.getMeta('cushion_target_months', '6')) || 6
+      oki_savings_limit: Number(this.getMeta('oki_savings_limit', '25000')) || 25000,
+      oki_asset_tax_rate: Number(this.getMeta('oki_asset_tax_rate', '0.85')) || 0.85,
+      cushion_target_months: Number(this.getMeta('cushion_target_months', '6')) || 6,
+      strategy_manifest: this.getMeta('strategy_manifest', ''),
+      strategy_horizon_fwn_pct: Number(this.getMeta('strategy_horizon_fwn_pct', '15')) || 0,
+      strategy_horizon_med_pct: Number(this.getMeta('strategy_horizon_med_pct', '35')) || 0,
+      strategy_horizon_long_pct: Number(this.getMeta('strategy_horizon_long_pct', '50')) || 0,
+      strategy_tax_priority: this.getMeta('strategy_tax_priority', 'oki_ike_ikze')
     };
   }
 
   updateMetaSettings(payload) {
-    const allowed = ['cpi_annual', 'rebalance_band_pp', 'ike_limit', 'ikze_limit', 'oki_limit', 'cushion_target_months'];
+    const allowed = [
+      'cpi_annual', 'rebalance_band_pp', 'ike_limit', 'ikze_limit', 'oki_limit',
+      'oki_savings_limit', 'oki_asset_tax_rate', 'cushion_target_months',
+      'strategy_horizon_fwn_pct', 'strategy_horizon_med_pct', 'strategy_horizon_long_pct'
+    ];
     for (const k of allowed) {
       if (payload[k] !== undefined && Number.isFinite(Number(payload[k]))) {
         this.setMeta(k, String(Math.max(0, Number(payload[k]))));
       }
+    }
+    if (payload.strategy_manifest !== undefined) {
+      this.setMeta('strategy_manifest', String(payload.strategy_manifest || '').trim());
+    }
+    if (payload.strategy_tax_priority !== undefined && ['ikze_ike_oki', 'ike_ikze_oki', 'oki_ike_ikze'].includes(payload.strategy_tax_priority)) {
+      this.setMeta('strategy_tax_priority', payload.strategy_tax_priority);
     }
     for (const bk of ['couple_mode', 'lan_pin_required']) {
       if (payload[bk] !== undefined) {
@@ -771,6 +805,12 @@ class BudgetDB {
     const fwnNextMonthProjected = round2(fwnSaldoAfterSpend + fwnDepositTotal);
     const fwnNextMonthActual = ms.fwn_transfer_done ? fwnNextMonthProjected : fwnSaldoAfterSpend;
     const fwnNextMonth = fwnNextMonthActual;
+    const annualFwnPlan = round2(fwnPlanMonthly * 12);
+    const fwnCeiling = round2(annualFwnPlan * 1.5);
+    const fwnAnnualRatioPct = annualFwnPlan > 0 ? Math.round((fwnNextMonth / annualFwnPlan) * 100) : 0;
+    const fwnExcessToCushion = (annualFwnPlan > 0 && fwnNextMonth >= fwnCeiling)
+      ? round2(fwnNextMonth - annualFwnPlan)
+      : 0;
 
     // Total investment contribution recommended for the month (planned fixed + half surplus)
     const totalInvestRecommended = round2(invPlanMonthly + surplusInv);
@@ -813,6 +853,10 @@ class BudgetDB {
       fwnNextMonth,
       fwnNextMonthActual,
       fwnNextMonthProjected,
+      annualFwnPlan,
+      fwnCeiling,
+      fwnAnnualRatioPct,
+      fwnExcessToCushion,
       totalInvestRecommended,
       totalInvestWithActualPlanned,
       expectedRorBalance,
@@ -826,12 +870,21 @@ class BudgetDB {
     return computeXirr(cashflows);
   }
 
-  getInvestmentsData(deposit = 0, mode = 'buy_only', wrapperFilter = 'all', depositTarget = 'all') {
+  getInvestmentsData(deposit = 0, mode = 'buy_only', wrapperFilter = 'all', depositTarget = 'all', horizonFilter = 'all') {
     const settings = this.getInvestSettings();
     const allAssets = this.db.prepare('SELECT * FROM investment_assets ORDER BY sort_order ASC, id ASC').all();
-    const assets = (wrapperFilter && wrapperFilter !== 'all')
-      ? allAssets.filter(a => (a.account_wrapper || 'standard') === wrapperFilter)
-      : allAssets;
+    const defaultHorizonFor = (a) => {
+      if (a.horizon && ['fwn_short', 'medium_5_10', 'long_retire'].includes(a.horizon)) return a.horizon;
+      const w = a.account_wrapper || 'standard';
+      if (w === 'ike' || w === 'ikze') return 'long_retire';
+      if (a.asset_kind === 'savings' || a.asset_kind === 'bonds_treasury') return 'fwn_short';
+      return 'medium_5_10';
+    };
+    const assets = allAssets.filter(a => {
+      if (wrapperFilter && wrapperFilter !== 'all' && (a.account_wrapper || 'standard') !== wrapperFilter) return false;
+      if (horizonFilter && horizonFilter !== 'all' && defaultHorizonFor(a) !== horizonFilter) return false;
+      return true;
+    });
     const snapshots = this.db.prepare('SELECT * FROM investment_snapshots ORDER BY month ASC').all();
     const transactions = this.db.prepare(`
       SELECT t.*, a.name AS asset_name, a.color AS asset_color
@@ -848,50 +901,51 @@ class BudgetDB {
     const totalTargetWeight = round2(assets.reduce((s, a) => s + Number(a.target_weight || 0), 0));
     const totalAfterDeposit = round2(totalCurrentValue + safeDeposit);
 
-    const rawItems = assets.map(a => {
-      const targetFrac = totalTargetWeight > 0 ? (Number(a.target_weight || 0) / totalTargetWeight) : 0;
-      const targetVal = totalAfterDeposit * targetFrac;
-      const rawDiff = targetVal - Number(a.current_value || 0);
-      return { asset: a, targetVal, rawDiff };
-    });
+    const targetFilter = (depositTarget && depositTarget !== 'all') ? depositTarget : null;
+    const isEligible = (a) => !targetFilter || (a.account_wrapper || 'standard') === targetFilter;
+    const trades = computeRebalanceTrades(assets, safeDeposit, mode, isEligible);
 
-    const trades = new Array(assets.length).fill(0);
-    if (mode === 'full') {
-      rawItems.forEach((it, idx) => { trades[idx] = round2(it.rawDiff); });
-    } else if (safeDeposit > 0) {
-      const targetFilter = (depositTarget && depositTarget !== 'all') ? depositTarget : null;
-      const isEligible = (a) => !targetFilter || (a.account_wrapper || 'standard') === targetFilter;
-      const positives = rawItems
-        .map((it, idx) => ({ idx, need: Math.max(0, it.rawDiff), asset: it.asset }))
-        .filter(x => x.need > 0 && isEligible(x.asset));
-      const sumNeeds = positives.reduce((s, x) => s + x.need, 0);
-      if (sumNeeds > 0) {
-        positives.forEach(p => { trades[p.idx] = round2(safeDeposit * (p.need / sumNeeds)); });
-      } else {
-        const eligibleAssets = assets.map((a, idx) => ({ idx, w: Number(a.target_weight || 0) })).filter((_, i) => isEligible(assets[i]));
-        const eligibleWeight = round2(eligibleAssets.reduce((s, x) => s + x.w, 0));
-        if (eligibleWeight > 0) {
-          eligibleAssets.forEach(x => { trades[x.idx] = round2(safeDeposit * (x.w / eligibleWeight)); });
-        } else if (eligibleAssets.length > 0) {
-          const eq = round2(safeDeposit / eligibleAssets.length);
-          eligibleAssets.forEach(x => { trades[x.idx] = eq; });
-        }
-      }
-      const sumTrades = round2(trades.reduce((s, v) => s + v, 0));
-      const residual = round2(safeDeposit - sumTrades);
-      if (Math.abs(residual) > 0 && trades.length > 0) {
-        let maxIdx = 0;
-        for (let i = 1; i < trades.length; i++) if (trades[i] > trades[maxIdx]) maxIdx = i;
-        trades[maxIdx] = round2(trades[maxIdx] + residual);
-      }
-    }
-
-    const okiValue = round2(
-      allAssets.filter(a => (a.account_wrapper || 'standard') === 'oki').reduce((s, a) => s + Number(a.current_value || 0), 0)
-    );
-    const okiWithinLimit = okiValue <= settings.oki_limit;
+    // Statutory OKI (Ustawa z 3.07.2026, weszła w życie 1.01.2027):
+    // 100 000 zł łączny limit (w tym maks. 25 000 zł na część oszczędnościową: obligacje skarbowe / lokaty / gotówka)
+    // Nadwyżka ponad limit podlega rocznemu podatkowi od aktywów 0,85% (niezależnie od wyniku)
+    const okiAssets = allAssets.filter(a => (a.account_wrapper || 'standard') === 'oki');
+    const isOkiSavingsKind = (a) => a.asset_kind === 'bonds_treasury' || a.asset_kind === 'savings';
+    const isOkiQualifying = (a) => {
+      const kind = a.asset_kind || 'equity_pl';
+      if (kind === 'equity_foreign') return false;
+      if (kind === 'etf_pl') return Number(a.pl_share_pct ?? 100) >= 50;
+      return true;
+    };
+    const okiSavingsValue = round2(okiAssets.filter(isOkiSavingsKind).reduce((s, a) => s + Number(a.current_value || 0), 0));
+    const okiInvestValue = round2(okiAssets.filter(a => !isOkiSavingsKind(a) && isOkiQualifying(a)).reduce((s, a) => s + Number(a.current_value || 0), 0));
+    const okiNonQualifyingValue = round2(okiAssets.filter(a => !isOkiQualifying(a)).reduce((s, a) => s + Number(a.current_value || 0), 0));
+    const okiValue = round2(okiSavingsValue + okiInvestValue);
+    const okiSavingsLimit = settings.oki_savings_limit || 25000;
+    const okiTotalLimit = settings.oki_limit || 100000;
+    const okiSavingsExcess = round2(Math.max(0, okiSavingsValue - okiSavingsLimit));
+    const okiRemainingForInvest = round2(Math.max(0, okiTotalLimit - Math.min(okiSavingsValue, okiSavingsLimit)));
+    const okiInvestExcess = round2(Math.max(0, okiInvestValue - okiRemainingForInvest));
+    const okiExcessValue = round2(okiSavingsExcess + okiInvestExcess);
+    const okiEstimatedAnnualAssetTax = round2(okiExcessValue * ((settings.oki_asset_tax_rate || 0.85) / 100));
+    const okiWithinLimit = okiExcessValue <= 0;
+    const okiTotalRemaining = round2(Math.max(0, okiTotalLimit - okiValue));
+    const okiSavingsRemaining = round2(Math.max(0, okiSavingsLimit - okiSavingsValue));
 
     const allPortfolioValue = round2(allAssets.reduce((s, a) => s + Number(a.current_value || 0), 0));
+    const horizonBuckets = {
+      fwn_short: { key: 'fwn_short', label: 'FWN / Krótki termin (0–2 lata)', value: 0, count: 0, hint: 'Konto oszczędnościowe lub obligacje skarbowe (sub-pula OKI do 25 tys. zł)' },
+      medium_5_10: { key: 'medium_5_10', label: 'Średni termin (5–10 lat)', value: 0, count: 0, hint: 'OKI (pula 100 tys. zł bez blokady wieku) lub obligacje EDO/TOS i ETF' },
+      long_retire: { key: 'long_retire', label: 'Długi termin / Emerytura (10+ lat)', value: 0, count: 0, hint: 'IKZE (ulga PIT) i IKE (0% Belki do 60/65 r.ż.)' }
+    };
+    for (const a of allAssets) {
+      const h = defaultHorizonFor(a);
+      horizonBuckets[h].value = round2(horizonBuckets[h].value + Number(a.current_value || 0));
+      horizonBuckets[h].count += 1;
+    }
+    const horizonSummary = Object.values(horizonBuckets).map(b => ({
+      ...b,
+      pct: allPortfolioValue > 0 ? round2((b.value / allPortfolioValue) * 100) : 0
+    }));
     const classMap = new Map();
     for (const a of allAssets) {
       const key = String(a.name || '').trim().toLowerCase();
@@ -930,7 +984,8 @@ class BudgetDB {
       const valueAfter = round2(currentVal + trade);
       const returnPln = round2(currentVal - contribTotal);
       const wrapper = a.account_wrapper || 'standard';
-      const belkaExempt = wrapper === 'ike' || wrapper === 'ikze' || (wrapper === 'oki' && okiWithinLimit);
+      const okiQualifies = wrapper !== 'oki' || isOkiQualifying(a);
+      const belkaExempt = wrapper === 'ike' || wrapper === 'ikze' || (wrapper === 'oki' && okiQualifies && okiWithinLimit);
       const returnNetPln = (returnPln > 0 && !belkaExempt) ? round2(returnPln * 0.81) : returnPln;
       const returnPct = contribTotal > 0 ? round2((returnPln / contribTotal) * 100) : 0;
       const weightBefore = totalCurrentValue > 0 ? round2((currentVal / totalCurrentValue) * 100) : 0;
@@ -943,6 +998,7 @@ class BudgetDB {
       return {
         ...a,
         account_wrapper: wrapper,
+        horizon: defaultHorizonFor(a),
         belka_exempt: belkaExempt,
         contributed_total: contribTotal,
         contributed_quarter: contribQuarter,
@@ -1041,25 +1097,43 @@ class BudgetDB {
     const ikzeRemaining = round2(Math.max(0, settings.ikze_limit - ikzeUsed));
     const exemptGainPln = round2(allAssets.reduce((s, a) => {
       const w = a.account_wrapper || 'standard';
-      const isEx = w === 'ike' || w === 'ikze' || (w === 'oki' && okiWithinLimit);
+      const isEx = w === 'ike' || w === 'ikze' || (w === 'oki' && isOkiQualifying(a) && okiWithinLimit);
       if (!isEx) return s;
       return s + Math.max(0, Number(a.current_value || 0) - Number(a.contributed_total || 0));
     }, 0));
     const standardGainPln = round2(allAssets.reduce((s, a) => {
-      if ((a.account_wrapper || 'standard') !== 'standard') return s;
+      const w = a.account_wrapper || 'standard';
+      if (w !== 'standard' && !(w === 'oki' && !isOkiQualifying(a))) return s;
       return s + Math.max(0, Number(a.current_value || 0) - Number(a.contributed_total || 0));
     }, 0));
     const belkaSavedPln = round2(exemptGainPln * 0.19);
     const potentialBelkaPln = round2(standardGainPln * 0.19);
 
-    let taxAdvice = 'Limity IKE i IKZE na ten rok są w pełni wykorzystane — kolejne wpłaty kieruj na konto zwykłe lub OKI.';
-    if (ikzeRemaining > 0 && ikeRemaining > 0) {
-      taxAdvice = `Masz wolne limity: IKZE (${ikzeRemaining.toFixed(0)} zł — ulga PIT + 0% Belki) oraz IKE (${ikeRemaining.toFixed(0)} zł — 0% Belki). Kieruj nowe wpłaty najpierw na IKZE/IKE zamiast na konto Zwykłe.`;
-    } else if (ikzeRemaining > 0) {
-      taxAdvice = `Pozostało ${ikzeRemaining.toFixed(0)} zł limitu IKZE (odliczenie PIT + 0% Belki). Warto uzupełnić przed wpłatą na konto Zwykłe.`;
-    } else if (ikeRemaining > 0) {
-      taxAdvice = `Pozostało ${ikeRemaining.toFixed(0)} zł limitu IKE (0% Belki). Kieruj tu nowe wpłaty przed kontem Zwykłym.`;
+    const okiNotes = [];
+    if (okiNonQualifyingValue > 0) {
+      okiNotes.push(`Uwaga OKI: ${okiNonQualifyingValue.toFixed(0)} zł w aktywach zagranicznych / <50% PL nie korzysta ze zwolnienia OKI (podatek Belki 19%).`);
     }
+    if (okiSavingsExcess > 0) {
+      okiNotes.push(`Przekroczono sub-limit oszczędnościowy OKI 25 000 zł o ${okiSavingsExcess.toFixed(0)} zł (szac. podatek 0,85%: ${round2(okiSavingsExcess * 0.0085).toFixed(2)} zł/rok). Nowe obligacje skarbowe/gotówkę kieruj na IKE lub poza OKI.`);
+    }
+    if (okiInvestExcess > 0) {
+      okiNotes.push(`Przekroczono łączny limit OKI 100 000 zł o ${okiInvestExcess.toFixed(0)} zł — szac. podatek od aktywów: ${okiEstimatedAnnualAssetTax.toFixed(2)} zł/rok.`);
+    }
+
+    let taxAdvice = 'Limity IKE/IKZE oraz limity OKI są w pełni wykorzystane — kolejne wpłaty kieruj na konto zwykłe.';
+    if (ikzeRemaining > 0 && ikeRemaining > 0) {
+      taxAdvice = `Masz wolne limity: IKZE (${ikzeRemaining.toFixed(0)} zł — ulga PIT + 0% Belki) oraz IKE (${ikeRemaining.toFixed(0)} zł — 0% Belki).` +
+        (okiTotalRemaining > 0 ? ` Na OKI zostało ${okiTotalRemaining.toFixed(0)} zł limitu (w tym ${okiSavingsRemaining.toFixed(0)} zł na obligacje/gotówkę).` : '');
+    } else if (ikzeRemaining > 0) {
+      taxAdvice = `Pozostało ${ikzeRemaining.toFixed(0)} zł limitu IKZE (odliczenie PIT + 0% Belki).` +
+        (okiTotalRemaining > 0 ? ` Alternatywnie na OKI zostało ${okiTotalRemaining.toFixed(0)} zł limitu.` : '');
+    } else if (ikeRemaining > 0) {
+      taxAdvice = `Pozostało ${ikeRemaining.toFixed(0)} zł limitu IKE (0% Belki).` +
+        (okiTotalRemaining > 0 ? ` Na OKI masz też ${okiTotalRemaining.toFixed(0)} zł wolnego limitu (w tym ${okiSavingsRemaining.toFixed(0)} zł na obligacje/gotówkę).` : '');
+    } else if (okiTotalRemaining > 0) {
+      taxAdvice = `Limity IKE/IKZE wykorzystane — na OKI zostało ${okiTotalRemaining.toFixed(0)} zł limitu zwolnionego z Belki (w tym ${okiSavingsRemaining.toFixed(0)} zł na obligacje skarbowe/lokaty).`;
+    }
+    if (okiNotes.length) taxAdvice = okiNotes.join(' ') + ' ' + taxAdvice;
 
     const inflationMonthly = this.getMonthlyInflation();
     const inflationMap = new Map(inflationMonthly.map(r => [r.month, Number(r.cpi_yoy_pct)]));
@@ -1113,13 +1187,29 @@ class BudgetDB {
       })),
       assets: computedAssets,
       assetClassSummary,
+      horizonSummary,
       hasMultiAccountClasses,
       transactions,
       limits: {
         year: curYear,
         ike: { used: ikeUsed, limit: settings.ike_limit, remaining: ikeRemaining, pct: settings.ike_limit > 0 ? Math.min(100, round2((ikeUsed / settings.ike_limit) * 100)) : 0 },
         ikze: { used: ikzeUsed, limit: settings.ikze_limit, remaining: ikzeRemaining, pct: settings.ikze_limit > 0 ? Math.min(100, round2((ikzeUsed / settings.ikze_limit) * 100)) : 0 },
-        oki: { used: okiValue, limit: settings.oki_limit, pct: settings.oki_limit > 0 ? Math.min(100, round2((okiValue / settings.oki_limit) * 100)) : 0, isFuture: true },
+        oki: {
+          used: okiValue,
+          limit: okiTotalLimit,
+          remaining: okiTotalRemaining,
+          pct: okiTotalLimit > 0 ? Math.min(100, round2((okiValue / okiTotalLimit) * 100)) : 0,
+          savingsUsed: okiSavingsValue,
+          savingsLimit: okiSavingsLimit,
+          savingsRemaining: okiSavingsRemaining,
+          savingsPct: okiSavingsLimit > 0 ? Math.min(100, round2((okiSavingsValue / okiSavingsLimit) * 100)) : 0,
+          investUsed: okiInvestValue,
+          nonQualifyingValue: okiNonQualifyingValue,
+          excessValue: okiExcessValue,
+          assetTaxRate: settings.oki_asset_tax_rate || 0.85,
+          estimatedAnnualAssetTax: okiEstimatedAnnualAssetTax,
+          isFuture: false
+        },
         history: limitsHistory
       },
       taxOptimization: {
@@ -1523,7 +1613,7 @@ class BudgetDB {
     return anomalies.sort((a, b) => (b.diffPct || b.yoyPct || 0) - (a.diffPct || a.yoyPct || 0)).slice(0, 5);
   }
 
-  getBootstrap(month, deposit = 0, mode = 'buy_only', wrapperFilter = 'all', depositTarget = 'all') {
+  getBootstrap(month, deposit = 0, mode = 'buy_only', wrapperFilter = 'all', depositTarget = 'all', horizonFilter = 'all') {
     const targetMonth = /^\d{4}-\d{2}$/.test(month || '') ? month : this.getDefaultMonth();
     const summary = this.computeMonthSummary(targetMonth);
     const anomalies = this.getBudgetAnomalies(targetMonth);
@@ -1534,7 +1624,7 @@ class BudgetDB {
     const fixedTemplates = this.getFixedTemplates();
     const months = this.getAvailableMonths(targetMonth);
     const { activity: monthActivity, years } = this.getMonthActivityMap();
-    const investments = this.getInvestmentsData(deposit, mode, wrapperFilter, depositTarget);
+    const investments = this.getInvestmentsData(deposit, mode, wrapperFilter, depositTarget, horizonFilter);
     const accounts = this.getAccounts();
     const csvProfiles = this.getCsvProfiles();
     const planHistory = this.getBudgetPlanHistory();
@@ -1542,6 +1632,7 @@ class BudgetDB {
     const freshness = this.getFreshnessInfo();
     const fortress = this.getFortressMetrics();
     const fboFeed = this.getFboFeedCache();
+    const strategy = this.getStrategyAnalysis(investments, fortress);
 
     return {
       month: targetMonth,
@@ -1563,11 +1654,68 @@ class BudgetDB {
       monthlyTrend,
       freshness,
       fortress,
+      strategy,
       fboFeed,
       users: this.getUsers(),
       coupleMode: this.getMeta('couple_mode', '0') === '1',
       lanPinRequired: this.getMeta('lan_pin_required', '0') === '1',
       coupleSettlement: this.getCoupleSettlement(targetMonth)
+    };
+  }
+
+  getStrategyAnalysis(investments, fortress) {
+    const s = investments.settings;
+    const buckets = investments.horizonSummary || [];
+    const targetMap = {
+      fwn_short: s.strategy_horizon_fwn_pct ?? 15,
+      medium_5_10: s.strategy_horizon_med_pct ?? 35,
+      long_retire: s.strategy_horizon_long_pct ?? 50
+    };
+    const comparison = buckets.map(b => {
+      const targetPct = round2(targetMap[b.key] || 0);
+      const diffPct = round2(b.pct - targetPct);
+      return { ...b, targetPct, diffPct };
+    });
+
+    const underweighted = [...comparison].sort((a, b) => a.diffPct - b.diffPct)[0] || null;
+    const lim = investments.limits || {};
+    const ikeRem = lim.ike ? lim.ike.remaining : 0;
+    const ikzeRem = lim.ikze ? lim.ikze.remaining : 0;
+    const okiRem = lim.oki ? lim.oki.remaining : 0;
+
+    const orderMap = {
+      ikze_ike_oki: ['ikze', 'ike', 'oki'],
+      ike_ikze_oki: ['ike', 'ikze', 'oki'],
+      oki_ike_ikze: ['oki', 'ike', 'ikze']
+    };
+    const order = orderMap[s.strategy_tax_priority] || orderMap.ikze_ike_oki;
+    const remByWrapper = { ikze: ikzeRem, ike: ikeRem, oki: okiRem };
+    let recommendedWrapper = order.find(w => remByWrapper[w] > 0) || 'standard';
+    if (underweighted && underweighted.key === 'medium_5_10' && okiRem > 0) {
+      recommendedWrapper = 'oki';
+    }
+
+    const wrapperNames = { ike: 'IKE', ikze: 'IKZE', oki: 'OKI', standard: 'Zwykłe' };
+    const lines = [];
+    if (fortress.cushionMonths < fortress.cushionTargetMonths) {
+      lines.push(`Twoja poduszka bezpieczeństwa pokrywa teraz ${fortress.cushionMonths.toFixed(1).replace('.', ',')} z docelowych ${fortress.cushionTargetMonths} miesięcy — warto najpierw zasilić koszyk 0–2l (KO lub sub-limit OKI 25 tys. zł).`);
+    } else {
+      lines.push(`Poduszka bezpieczeństwa jest pełna (${fortress.cushionMonths.toFixed(1).replace('.', ',')} mies.) — możesz spokojnie kierować nadwyżki w dłuższe horyzonty.`);
+    }
+    if (underweighted && underweighted.diffPct < -2) {
+      lines.push(`Największą niedowagę względem Twojego planu ma koszyk „${underweighted.label}” (${underweighted.pct.toFixed(1).replace('.', ',')}% wobec celu ${underweighted.targetPct.toFixed(1).replace('.', ',')}%).`);
+    } else {
+      lines.push('Proporcje Twoich koszyków czasowych są blisko założeń planu.');
+    }
+    lines.push(`Automat sugeruje kierować najbliższą wpłatę na konto ${wrapperNames[recommendedWrapper]} (wolne limity: IKZE ${ikzeRem.toFixed(0)} zł, IKE ${ikeRem.toFixed(0)} zł, OKI ${okiRem.toFixed(0)} zł).`);
+
+    return {
+      manifest: s.strategy_manifest,
+      taxPriority: s.strategy_tax_priority,
+      comparison,
+      underweightedHorizon: underweighted ? underweighted.key : 'all',
+      recommendedWrapper,
+      narrativeLines: lines
     };
   }
 
@@ -1867,6 +2015,26 @@ class BudgetDB {
     });
   }
 
+  transferFwnExcessToCushion(month, amount = null) {
+    return this.runInTransaction(() => {
+      const summary = this.computeMonthSummary(month);
+      const amt = round2(amount !== null && amount !== undefined ? amount : summary.fwnExcessToCushion);
+      if (!Number.isFinite(amt) || amt <= 0) throw new Error('Brak nadmiaru FWN do przeniesienia.');
+      const fwnAcc = this.db.prepare("SELECT * FROM accounts WHERE type = 'fwn' LIMIT 1").get();
+      const savAcc = this.db.prepare("SELECT * FROM accounts WHERE type = 'savings' LIMIT 1").get();
+      if (fwnAcc) {
+        this.db.prepare('UPDATE accounts SET balance = ? WHERE id = ?').run(round2(Math.max(0, fwnAcc.balance - amt)), fwnAcc.id);
+      }
+      if (savAcc) {
+        this.db.prepare('UPDATE accounts SET balance = ? WHERE id = ?').run(round2(savAcc.balance + amt), savAcc.id);
+      }
+      const ms = this.ensureMonthSettings(month);
+      this.db.prepare('UPDATE month_settings SET prev_fwn_balance = ? WHERE month = ?')
+        .run(round2(Math.max(0, Number(ms.prev_fwn_balance || 0) - amt)), month);
+      return this.computeMonthSummary(month);
+    });
+  }
+
   updateCategory(id, payload) {
     const existing = this.db.prepare('SELECT * FROM categories WHERE id = ?').get(Number(id));
     if (!existing) throw new Error('Nie znaleziono kategorii.');
@@ -1977,10 +2145,15 @@ class BudgetDB {
   }
 
   // --- INVESTMENTS MUTATIONS ---
-  addAsset({ name, color, contributed_total, contributed_quarter, current_value, target_weight, account_wrapper = 'standard' }) {
+  addAsset({ name, color, contributed_total, contributed_quarter, current_value, target_weight, account_wrapper = 'standard', asset_kind = 'equity_pl', pl_share_pct = 100, horizon = null }) {
     const safeName = String(name || '').trim();
     if (!safeName) throw new Error('Podaj nazwę klasy aktywów.');
     const wrap = ['standard', 'ike', 'ikze', 'oki'].includes(account_wrapper) ? account_wrapper : 'standard';
+    const validKinds = ['equity_pl', 'etf_pl', 'bonds_corp', 'bonds_treasury', 'savings', 'equity_foreign'];
+    const kind = validKinds.includes(asset_kind) ? asset_kind : 'equity_pl';
+    const plPct = Math.max(0, Math.min(100, round2(pl_share_pct ?? 100)));
+    const validHorizons = ['fwn_short', 'medium_5_10', 'long_retire'];
+    const hor = validHorizons.includes(horizon) ? horizon : ((wrap === 'ike' || wrap === 'ikze') ? 'long_retire' : (kind === 'savings' || kind === 'bonds_treasury') ? 'fwn_short' : 'medium_5_10');
     const dup = this.db.prepare(
       'SELECT id FROM investment_assets WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) AND account_wrapper = ?'
     ).get(safeName, wrap);
@@ -1988,8 +2161,8 @@ class BudgetDB {
       throw new Error('Ta klasa aktywów już istnieje na wybranym koncie. Wybierz inny typ konta (np. IKE, IKZE lub OKI) albo edytuj istniejący wiersz.');
     }
     const res = this.db.prepare(`
-      INSERT INTO investment_assets (name, color, contributed_total, contributed_quarter, current_value, target_weight, account_wrapper, sort_order)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 99)
+      INSERT INTO investment_assets (name, color, contributed_total, contributed_quarter, current_value, target_weight, account_wrapper, asset_kind, pl_share_pct, horizon, sort_order)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 99)
     `).run(
       safeName,
       color || '#3b82f6',
@@ -1997,7 +2170,10 @@ class BudgetDB {
       round2(contributed_quarter || 0),
       round2(current_value || 0),
       round2(target_weight || 0),
-      wrap
+      wrap,
+      kind,
+      plPct,
+      hor
     );
     return this.db.prepare('SELECT * FROM investment_assets WHERE id = ?').get(res.lastInsertRowid);
   }
@@ -2014,6 +2190,11 @@ class BudgetDB {
     const wrap = (payload.account_wrapper && ['standard', 'ike', 'ikze', 'oki'].includes(payload.account_wrapper))
       ? payload.account_wrapper
       : (a.account_wrapper || 'standard');
+    const validKinds = ['equity_pl', 'etf_pl', 'bonds_corp', 'bonds_treasury', 'savings', 'equity_foreign'];
+    const kind = (payload.asset_kind && validKinds.includes(payload.asset_kind)) ? payload.asset_kind : (a.asset_kind || 'equity_pl');
+    const plPct = payload.pl_share_pct !== undefined ? Math.max(0, Math.min(100, round2(payload.pl_share_pct))) : (a.pl_share_pct ?? 100);
+    const validHorizons = ['fwn_short', 'medium_5_10', 'long_retire'];
+    const hor = (payload.horizon && validHorizons.includes(payload.horizon)) ? payload.horizon : (a.horizon || 'medium_5_10');
     const dup = this.db.prepare(
       'SELECT id FROM investment_assets WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) AND account_wrapper = ? AND id != ?'
     ).get(name, wrap, Number(id));
@@ -2022,9 +2203,9 @@ class BudgetDB {
     }
     this.db.prepare(`
       UPDATE investment_assets
-      SET name = ?, color = ?, contributed_total = ?, contributed_quarter = ?, current_value = ?, target_weight = ?, account_wrapper = ?
+      SET name = ?, color = ?, contributed_total = ?, contributed_quarter = ?, current_value = ?, target_weight = ?, account_wrapper = ?, asset_kind = ?, pl_share_pct = ?, horizon = ?
       WHERE id = ?
-    `).run(name, color, ct, cq, cv, tw, wrap, Number(id));
+    `).run(name, color, ct, cq, cv, tw, wrap, kind, plPct, hor, Number(id));
   }
 
   addInvestmentTransaction({ date, asset_id, tx_type, amount, note = '' }) {

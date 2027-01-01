@@ -33,6 +33,12 @@ test('BudgetDB seeds demo data and computes month summary & FWN', () => {
     assert.equal(summary.fwnTransferNetIfPaidFromRor, Math.round((summary.fwnDepositTotal - summary.fwnActualSpent) * 100) / 100);
     assert.equal(summary.fwnNextMonthActual, summary.fwnSaldoAfterSpend);
     assert.equal(summary.fwnNextMonthProjected, Math.round((summary.fwnSaldoAfterSpend + summary.fwnDepositTotal) * 100) / 100);
+
+    // FWN ceiling (>150% of annual plan) triggers excess-to-cushion suggestion
+    db.updateMonthSettings('2026-06', { prev_fwn_balance: 25000, fwn_plan_monthly: 1000 });
+    const highFwn = db.computeMonthSummary('2026-06');
+    assert.ok(highFwn.fwnAnnualRatioPct >= 150);
+    assert.ok(highFwn.fwnExcessToCushion > 0);
   } finally {
     cleanup();
   }
@@ -75,6 +81,21 @@ test('BudgetDB getInvestmentsData computes rebalancing and Belka exemption', () 
     const ikeBuys = invIke.assets.filter(a => a.account_wrapper === 'ike').reduce((s, a) => s + a.trade_amount, 0);
     assert.equal(nonIkeBuys, 0);
     assert.ok(Math.abs(ikeBuys - 1000) < 0.05);
+
+    // Statutory OKI 100k total / 25k savings sub-limit / 0.85% asset tax on excess
+    db.addAsset({ name: 'EDO na OKI', color: '#15803d', contributed_total: 30000, current_value: 30000, target_weight: 0, account_wrapper: 'oki', asset_kind: 'bonds_treasury' });
+    db.addAsset({ name: 'ETF PL na OKI', color: '#1e3a5f', contributed_total: 60000, current_value: 60000, target_weight: 0, account_wrapper: 'oki', asset_kind: 'etf_pl', pl_share_pct: 80 });
+    db.addAsset({ name: 'ETF USA na OKI', color: '#64748b', contributed_total: 10000, current_value: 10000, target_weight: 0, account_wrapper: 'oki', asset_kind: 'equity_foreign' });
+    const invOki = db.getInvestmentsData(0, 'buy_only', 'all');
+    assert.equal(invOki.limits.oki.savingsUsed, 30000);
+    assert.equal(invOki.limits.oki.excessValue, 5000); // 30k - 25k savings sub-limit
+    assert.equal(invOki.limits.oki.estimatedAnnualAssetTax, 42.5); // 5000 * 0.85%
+    assert.equal(invOki.limits.oki.nonQualifyingValue, 10000);
+
+    // Strategy analysis adapts to horizon targets & tax priority
+    const strat = db.getStrategyAnalysis(invOki, db.getFortressMetrics());
+    assert.ok(Array.isArray(strat.narrativeLines) && strat.narrativeLines.length >= 2);
+    assert.ok(['ike', 'ikze', 'oki', 'standard'].includes(strat.recommendedWrapper));
   } finally {
     cleanup();
   }

@@ -112,6 +112,62 @@ function computeTwr(snapshots) {
   return { twrPct, annualizedTwrPct };
 }
 
+/**
+ * Strategy-based portfolio rebalancing allocator ('buy_only' | 'full').
+ * @param {Array<{current_value: number, target_weight: number}>} items
+ * @param {number} deposit
+ * @param {'buy_only'|'full'} mode
+ * @param {(item: any, idx: number) => boolean} [isEligible]
+ * @returns {number[]}
+ */
+function computeRebalanceTrades(items, deposit = 0, mode = 'buy_only', isEligible = () => true) {
+  const safeDeposit = round2(Math.max(0, Number(deposit) || 0));
+  const totalCurrent = round2(items.reduce((s, it) => s + Number(it.current_value || 0), 0));
+  const totalWeight = round2(items.reduce((s, it) => s + Number(it.target_weight || 0), 0));
+  const totalAfter = round2(totalCurrent + safeDeposit);
+
+  const rawDiffs = items.map(it => {
+    const frac = totalWeight > 0 ? Number(it.target_weight || 0) / totalWeight : 0;
+    return totalAfter * frac - Number(it.current_value || 0);
+  });
+
+  const trades = new Array(items.length).fill(0);
+  if (mode === 'full') {
+    rawDiffs.forEach((d, i) => { trades[i] = round2(d); });
+    return trades;
+  }
+  if (safeDeposit <= 0 || items.length === 0) return trades;
+
+  const positives = rawDiffs
+    .map((d, idx) => ({ idx, need: Math.max(0, d) }))
+    .filter(x => x.need > 0 && isEligible(items[x.idx], x.idx));
+  const sumNeeds = positives.reduce((s, x) => s + x.need, 0);
+
+  if (sumNeeds > 0) {
+    positives.forEach(p => { trades[p.idx] = round2(safeDeposit * (p.need / sumNeeds)); });
+  } else {
+    const eligible = items.map((it, idx) => ({ idx, w: Number(it.target_weight || 0) })).filter(x => isEligible(items[x.idx], x.idx));
+    const eligibleWeight = round2(eligible.reduce((s, x) => s + x.w, 0));
+    if (eligibleWeight > 0) {
+      eligible.forEach(x => { trades[x.idx] = round2(safeDeposit * (x.w / eligibleWeight)); });
+    } else if (eligible.length > 0) {
+      const eq = round2(safeDeposit / eligible.length);
+      eligible.forEach(x => { trades[x.idx] = eq; });
+    }
+  }
+
+  const sumTrades = round2(trades.reduce((s, v) => s + v, 0));
+  const residual = round2(safeDeposit - sumTrades);
+  if (Math.abs(residual) > 0) {
+    let maxIdx = -1;
+    for (let i = 0; i < trades.length; i++) {
+      if (isEligible(items[i], i) && (maxIdx === -1 || trades[i] > trades[maxIdx])) maxIdx = i;
+    }
+    if (maxIdx !== -1) trades[maxIdx] = round2(trades[maxIdx] + residual);
+  }
+  return trades;
+}
+
 module.exports = {
   MONTH_NAMES_PL,
   formatMonthLabel,
@@ -121,5 +177,6 @@ module.exports = {
   quarterOfMonth,
   prevMonthKey,
   computeXirr,
-  computeTwr
+  computeTwr,
+  computeRebalanceTrades
 };
